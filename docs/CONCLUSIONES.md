@@ -12,9 +12,11 @@ En cumplimiento, combiné SonarQube, gitleaks, Trivy, protección de la rama mai
 
 En validación automática, cada control crítico detiene el pipeline antes de construir y desplegar imágenes. Lo comprobé con las simulaciones de falla de calidad, seguridad y cumplimiento, y también en un caso real: gitleaks bloqueó el Pull Request por una línea con forma de token. Eso confirmó que el entorno productivo queda protegido.
 
-Finalmente, en documentación, registré cómo se integra cada herramienta en el pipeline y qué decisión técnica permite tomar cada señal. En conclusión, el pipeline pasó de entregar software a entregar software medible, trazable y verificado. Como mejoras futuras propongo agregar Alertmanager para notificar las alertas, un sistema de trazas distribuidas y el despliegue en un clúster gestionado en la nube
+Finalmente, en documentación, registré cómo se integra cada herramienta en el pipeline y qué decisión técnica permite tomar cada señal. En conclusión, el pipeline pasó de entregar software a entregar software medible, trazable y verificado. Como mejoras futuras propongo agregar Alertmanager para notificar las alertas, un sistema de trazas distribuidas y el despliegue en un clúster gestionado en la nube.
 
 ## Reflexión personal — Benjamín
+
+Al comenzar el ramo pensaba que DevOps era principalmente automatizar el despliegue de una aplicación. Con este proyecto entendí que es más amplio: también es saber qué está pasando con el sistema mientras funciona y asegurar que cada cambio cumpla reglas de calidad y seguridad antes de llegar a producción.
 
 Lo que más me costó fue entender cómo se conectan todas las piezas. Por separado, Prometheus, Grafana, Kubernetes y GitHub Actions parecen simples, pero hacer que trabajen juntas dentro del pipeline me obligó a entender qué hace cada una y en qué orden ocurre todo. El momento que más me enseñó fue cuando el pipeline se detuvo de verdad por un supuesto secreto en el código. Ahí entendí que la seguridad automática no es teoría: funciona sin que nadie la active a mano, y obliga a corregir el historial y no solo el archivo.
 

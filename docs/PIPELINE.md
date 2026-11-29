@@ -137,12 +137,14 @@ con plugins de revisión (Octopus).
   monitoreo en `deploy-staging` y `k8s-kind`, y la simulación de fallas).
 - Redactar el borrador técnico de `docs/OBSERVABILIDAD.md` y `docs/CUMPLIMIENTO.md`.
 
-**Cómo se validó:** *(completar por el equipo: qué ejecutaron, qué revisaron y qué corrigieron)*
-
-**Lo que NO se hizo con IA:** las conclusiones y reflexiones individuales ([`CONCLUSIONES.md`](CONCLUSIONES.md)),
-redactadas por cada integrante.
-
-**Referencia:** Anthropic. (2026). *Claude* [Modelo de lenguaje]. https://claude.ai
-
-**Referencia:** Anthropic. (2026). *Claude Code* [Herramienta de programación asistida por IA].
-https://claude.com/claude-code
+**Cómo se validó:**
+- Todo lo generado se ejecutó en el pipeline real de GitHub Actions y se revisaron los resultados de cada job.
+- Se corrigieron los problemas que aparecieron al ejecutarlo:
+  - gitleaks y GitGuardian detectaron una línea de prueba con forma de token en `docker-compose.monitoring.yml`;
+    se eliminó y se reescribió el commit para quitarla también del historial.
+  - Trivy bloqueó la imagen del frontend por 6 vulnerabilidades de nginx 1.30.6; se revisó cada CVE contra
+    `frontend/nginx.conf` y solo se aceptaron, con justificación y fecha de vencimiento, las que no aplican
+    a la configuración (ver `docs/CUMPLIMIENTO.md`).
+  - Se adaptó la protección de rama al trabajo individual, ya que GitHub no permite aprobar el propio PR.
+- Se comprobó que el pipeline completo termina en verde (run #2) y que se detiene ante fallas con las tres
+  simulaciones de la entrada `simular_falla`: calidad (JaCoCo), seguridad (gitleaks) y cumplimiento (auditoría K8S-01).

@@ -158,14 +158,17 @@ Cuando `develop` acumula features listas, se abre un PR `develop -> main`. El
 merge a `main` representa una nueva versión desplegable.
 
 Regla de oro: **nadie hace push directo a `main` ni a `develop`**. Todo cambio
-entra por Pull Request para que la acción de CI lo valide y un compañero lo revise.
+entra por Pull Request para que el pipeline CI/CD lo valide antes del merge.
 
 ---
 
 ## 6. Estrategia de revisión (Code Review)
 
-- Todo PR requiere **al menos 1 aprobación** de otra persona del equipo.
-- El PR no se mergea si la acción de CI (`CI - Integración Continua`) falla.
+- En equipo, todo PR requiere **al menos 1 aprobación** de otra persona.
+  Este proyecto se desarrolló de forma **individual**: como GitHub no permite
+  aprobar el propio PR, la protección de `main` exige 0 aprobaciones y el control
+  lo hacen los checks obligatorios del pipeline (ver `docs/CUMPLIMIENTO.md`).
+- El PR no se mergea si falla algún check obligatorio de `CI/CD - Backend`.
 - El PR debe describir: qué cambia, por qué, y cómo se probó.
 - Revisar en bloques pequeños; preferir varios PRs pequeños a uno gigante.
 - Comentarios de revisión: concretos, respetuosos y accionables.
@@ -229,7 +232,8 @@ puede desplegarse de forma reproducible.
 1. Se crea `feature/*` desde `develop`.
 2. Se trabaja con commits `feat:` / `fix:` pequeños y claros.
 3. Se abre PR hacia `develop`; la **acción de CI compila** front y back.
-4. Un compañero **revisa y aprueba**; se hace merge.
+4. Se revisa el PR y, con todos los checks en verde, se hace merge
+   (en equipo, además, otra persona lo aprueba).
 5. Cuando `develop` está listo, PR `develop -> main` (nueva versión, con tag).
 6. Ante un bug en producción, `hotfix/*` desde `main`, PR a `main` y se porta a
    `develop`.
