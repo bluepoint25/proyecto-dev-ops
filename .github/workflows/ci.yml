@@ -9,6 +9,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Minimo privilegio (EP3, politica REPO-03): el GITHUB_TOKEN solo puede leer el repo
+permissions:
+  contents: read
+
 jobs:
   validar-frontend:
     name: Compilar frontend (React + Vite)

@@ -14,9 +14,23 @@ spec:
       labels:
         app: db
     spec:
+      # EP3 (auditoria K8S-01/K8S-02): PostgreSQL corria como root. La imagen oficial
+      # funciona con su usuario "postgres" (UID 70 en la variante alpine).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
       containers:
         - name: postgres
           image: postgres:16-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 5432
           env:
@@ -37,6 +51,13 @@ spec:
             exec:
               command: ["pg_isready", "-U", "pedidos", "-d", "pedidos360"]
             periodSeconds: 10
+          # EP3 (auditoria K8S-05): reinicia el pod si la base deja de responder
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "pedidos", "-d", "pedidos360"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

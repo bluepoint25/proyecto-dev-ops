@@ -4,7 +4,8 @@ metadata:
   name: pedidos360
 ---
 # El Secret db-credentials NO se versiona: se crea fuera del repositorio con
-#   kubectl -n pedidos360 create secret generic db-credentials \n#     --from-literal=username=pedidos --from-literal=password=<clave>
+#   kubectl -n pedidos360 create secret generic db-credentials \
+#     --from-literal=username=pedidos --from-literal=password=<clave>
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,6 +28,11 @@ spec:
     metadata:
       labels:
         app: backend
+      annotations:
+        # Documentan donde estan las metricas (las usan herramientas que leen anotaciones)
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "8080"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -56,7 +62,8 @@ spec:
           image: ghcr.io/bluepoint25/pedidos360-backend:latest
           imagePullPolicy: Always
           ports:
-            - containerPort: 8080
+            - name: http
+              containerPort: 8080
           env:
             - name: SPRING_DATASOURCE_URL
               value: jdbc:postgresql://db:5432/pedidos360
@@ -66,6 +73,9 @@ spec:
             - name: SPRING_DATASOURCE_PASSWORD
               valueFrom:
                 secretKeyRef: { name: db-credentials, key: password }
+            # EP3: logs estructurados JSON (formato ECS) para filtrarlos por nivel y traceId
+            - name: LOGGING_STRUCTURED_FORMAT_CONSOLE
+              value: ecs
           resources:
             requests: { cpu: 250m, memory: 384Mi }
             limits:   { cpu: "1",  memory: 768Mi }
@@ -91,11 +101,17 @@ kind: Service
 metadata:
   name: backend
   namespace: pedidos360
+  labels:
+    app: backend
+    # EP3: Prometheus usa esta etiqueta como nombre del "job" (ver k8s/monitoring/servicemonitor.yaml)
+    app.kubernetes.io/name: pedidos360-backend
 spec:
   selector:
     app: backend
   ports:
-    - port: 80
+    # El puerto tiene nombre para que el ServiceMonitor lo encuentre
+    - name: http
+      port: 80
       targetPort: 8080
 ---
 # Escalado automatico segun uso de CPU (parametro de escalabilidad)

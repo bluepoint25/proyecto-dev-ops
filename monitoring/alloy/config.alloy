@@ -1,0 +1,38 @@
+// EP3 - IE1: Grafana Alloy recolecta los logs de los contenedores Docker
+// y los envia a Loki. En Grafana se consultan con {service="backend"}.
+
+// 1. Descubre los contenedores en ejecucion
+discovery.docker "contenedores" {
+  host = "unix:///var/run/docker.sock"
+}
+
+// 2. Agrega etiquetas legibles: nombre del contenedor y del servicio de Compose
+discovery.relabel "etiquetas" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+// 3. Lee los logs de esos contenedores
+loki.source.docker "logs" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.contenedores.targets
+  relabel_rules = discovery.relabel.etiquetas.rules
+  forward_to    = [loki.write.local.receiver]
+}
+
+// 4. Los envia a Loki
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

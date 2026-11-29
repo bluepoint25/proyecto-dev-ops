@@ -28,6 +28,10 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // El health check de ECS y el endpoint de metadatos son públicos
                 .requestMatchers("/actuator/health/**", "/info").permitAll()
+                // Métricas para Prometheus (EP3). Solo números de operación, sin datos
+                // de negocio. No se publica hacia afuera: ni el API Gateway ni el
+                // Ingress enrutan /actuator; Prometheus lo lee por la red interna.
+                .requestMatchers("/actuator/prometheus").permitAll()
                 // Todo lo demás requiere autenticación (token JWT válido)
                 .anyRequest().authenticated()
             )

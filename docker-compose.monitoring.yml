@@ -1,0 +1,166 @@
+# EP3 - Observabilidad del entorno simulado (staging).
+# Se combina con docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d --build
+#
+# Servicios agregados:
+#   Prometheus  http://localhost:9090  metricas y alertas
+#   Grafana     http://localhost:3000  dashboards (lectura anonima; admin con GRAFANA_ADMIN_PASSWORD)
+#   Loki        http://localhost:3100  almacen de logs
+#   Alloy       http://localhost:12345 recolector de logs de los contenedores
+#   Pushgateway http://localhost:9091  recibe las metricas del pipeline CI/CD
+#
+# Perfil "demo" (opcional): genera trafico y carga las metricas del ultimo pipeline
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml --profile demo up -d
+services:
+  # El backend escribe logs JSON (formato ECS) para que Loki los filtre por nivel y traceId
+  backend:
+    environment:
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+
+  prometheus:
+    image: prom/prometheus:v3.4.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+    restart: unless-stopped
+    networks: [backend-net]
+
+  pushgateway:
+    image: prom/pushgateway:v1.11.0
+    ports:
+      - "9091:9091"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9091/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "0.2", memory: 64M }
+    restart: unless-stopped
+    networks: [backend-net]
+
+  loki:
+    image: grafana/loki:3.5.0
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - lokidata:/loki
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+    restart: unless-stopped
+    networks: [backend-net]
+
+  alloy:
+    image: grafana/alloy:v1.8.0
+    # Necesita leer el socket de Docker (propiedad de root) para recolectar los logs.
+    # Se monta en solo lectura y el contenedor no expone nada hacia afuera salvo su UI.
+    user: "0"
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Solo lectura: Alloy lee los logs de los contenedores a traves de Docker
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "12345:12345"
+    depends_on:
+      - loki
+    deploy:
+      resources:
+        limits: { cpus: "0.3", memory: 256M }
+    restart: unless-stopped
+    networks: [backend-net]
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      # La clave no se versiona: se define en .env (local) o la genera el pipeline
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?defina GRAFANA_ADMIN_PASSWORD (ver .env.example)}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pedidos360-servicio-cicd.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    restart: unless-stopped
+    networks: [backend-net]
+
+  # ── Perfil demo: trafico de prueba para ver los graficos con datos ──
+  generador-trafico:
+    image: curlimages/curl:8.13.0
+    profiles: [demo]
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Generando trafico contra el backend (Ctrl+C o docker compose stop para detener)"
+        while true; do
+          curl -s -o /dev/null http://backend:8080/info
+          curl -s -o /dev/null http://backend:8080/productos            # 401: sin token
+          curl -s -o /dev/null -X POST http://backend:8080/productos    # 401: sin token
+          sleep 1
+        done
+    networks: [backend-net]
+
+  # ── Perfil demo: carga en el Pushgateway las metricas del ultimo pipeline ──
+  cargar-metricas-ci:
+    image: curlimages/curl:8.13.0
+    profiles: [demo]
+    depends_on:
+      pushgateway:
+        condition: service_healthy
+    volumes:
+      - ./monitoring/ci-metrics:/datos:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -f /datos/ci-metrics.prom ]; then
+          curl -fsS --data-binary @/datos/ci-metrics.prom http://pushgateway:9091/metrics/job/cicd \
+            && echo "Metricas del pipeline cargadas en el Pushgateway"
+        else
+          echo "No existe monitoring/ci-metrics/ci-metrics.prom: descargue el artefacto 'metricas-ci' (ver monitoring/ci-metrics/README.md)"
+        fi
+    networks: [backend-net]
+
+volumes:
+  promdata:
+  lokidata:
+  grafanadata:

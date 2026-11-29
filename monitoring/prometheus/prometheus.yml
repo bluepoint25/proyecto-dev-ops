@@ -1,0 +1,29 @@
+# EP3 - IE1: Prometheus del entorno Docker Compose (staging simulado).
+# Cada 15 s "pregunta" a cada servicio sus numeros y los guarda en el tiempo.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# Reglas de alerta (las mismas se cargan en Kubernetes como PrometheusRule)
+rule_files:
+  - /etc/prometheus/alertas.yml
+
+scrape_configs:
+  # Metricas del microservicio: peticiones, errores, latencia, CPU, memoria JVM, BD
+  - job_name: pedidos360-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["backend:8080"]
+        labels:
+          entorno: staging-compose
+
+  # Metricas del pipeline CI/CD (cobertura, tiempo de despliegue, cumplimiento)
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]
+
+  # Prometheus se monitorea a si mismo
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

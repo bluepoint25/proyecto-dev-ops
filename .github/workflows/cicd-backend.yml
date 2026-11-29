@@ -2,18 +2,33 @@ name: CI/CD - Backend
 
 # Pipeline completo del microservicio:
 #   test -> sonar (SonarQube, quality gate) -> build-image -> scan-image -> deploy-staging
+#   + gitleaks y auditoria de cumplimiento como puertas antes de construir imagenes (EP3)
+#   + monitoreo (Prometheus, Grafana, Loki) desplegado y verificado en staging y Kubernetes (EP3)
+#   + metricas del pipeline publicadas para el dashboard CI/CD (EP3)
 # Cada etapa depende de la anterior: si una falla, el cambio queda bloqueado.
 on:
   push:
     branches: [main, develop]
-    paths: ["backend/**", "frontend/**", "docker-compose.yml", "k8s/**", ".github/workflows/cicd-backend.yml"]
+    paths: ["backend/**", "frontend/**", "docker-compose*.yml", "k8s/**", "monitoring/**", "scripts/**", ".github/workflows/cicd-backend.yml"]
   pull_request:
     branches: [main, develop]   # develop: PRs de Dependabot y de feature/*
-    paths: ["backend/**", "frontend/**", "docker-compose.yml", "k8s/**", ".github/workflows/cicd-backend.yml"]
+    paths: ["backend/**", "frontend/**", "docker-compose*.yml", "k8s/**", "monitoring/**", "scripts/**", ".github/workflows/cicd-backend.yml"]
   workflow_dispatch:
+    inputs:
+      # EP3 - IE6: demuestra que el pipeline se DETIENE ante una falla critica,
+      # sin tener que subir codigo roto al repositorio (la falla se inyecta solo en el runner).
+      simular_falla:
+        description: "Simular una falla critica para demostrar que el pipeline se detiene"
+        type: choice
+        default: ninguna
+        options: [ninguna, calidad, seguridad, cumplimiento]
 
 permissions:
   contents: read
+
+env:
+  # En push/PR no hay input: vale "ninguna"
+  SIMULAR_FALLA: ${{ github.event.inputs.simular_falla || 'ninguna' }}
 
 concurrency:
   group: cicd-${{ github.ref }}
@@ -28,6 +43,11 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # EP3: valores para el dashboard CI/CD (job metricas-ci)
+    outputs:
+      cobertura: ${{ steps.cobertura.outputs.cobertura }}
+      pruebas: ${{ steps.cobertura.outputs.pruebas }}
+      fallidas: ${{ steps.cobertura.outputs.fallidas }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,7 +60,37 @@ jobs:
           cache: maven
 
       - name: Ejecutar pruebas y verificar cobertura minima
-        run: mvn --batch-mode verify
+        run: |
+          EXTRA=""
+          if [ "$SIMULAR_FALLA" = "calidad" ]; then
+            # IE6: se exige 99 % de cobertura solo en este run -> JaCoCo hace fallar el build
+            echo "::warning::SIMULACION: se exige cobertura minima de 99 % para demostrar el bloqueo"
+            EXTRA="-Dcoverage.minimum=0.99"
+          fi
+          mvn --batch-mode verify $EXTRA
+
+      - name: Calcular cobertura y total de pruebas
+        id: cobertura
+        if: always()
+        run: |
+          COB=""
+          if [ -f target/site/jacoco/jacoco.csv ]; then
+            # Columnas 8 y 9 del CSV de JaCoCo: LINE_MISSED y LINE_COVERED
+            COB=$(awk -F, 'NR>1 {m+=$8; c+=$9} END {if (m+c>0) printf "%.4f", c/(m+c)}' target/site/jacoco/jacoco.csv)
+          fi
+          read -r TOTAL FALLIDAS < <(python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          t = f = 0
+          for x in glob.glob("target/surefire-reports/TEST-*.xml"):
+              r = ET.parse(x).getroot()
+              t += int(r.get("tests", 0)); f += int(r.get("failures", 0)) + int(r.get("errors", 0))
+          print(t, f)
+          PY
+          )
+          echo "cobertura=$COB" >> "$GITHUB_OUTPUT"
+          echo "pruebas=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "fallidas=$FALLIDAS" >> "$GITHUB_OUTPUT"
+          echo "Cobertura de lineas: $COB | pruebas: $TOTAL | fallidas: $FALLIDAS"
 
       - name: Publicar reporte de cobertura
         if: always()
@@ -160,19 +210,73 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: "SIMULACION IE6: commitear una credencial falsa (solo en el runner)"
+        if: env.SIMULAR_FALLA == 'seguridad'
+        run: |
+          echo "::warning::SIMULACION: se agrega una access key de AWS falsa en un commit local del runner"
+          # Clave inventada con el formato de AWS (AKIA + 16 caracteres). Nunca llega a GitHub.
+          CLAVE="AKIA$(head -c 64 /dev/urandom | base32 | tr -dc 'A-Z2-7' | head -c 16)"
+          printf 'aws_access_key_id = %s\n' "$CLAVE" > credencial-filtrada.txt
+          git -c user.name=simulacion -c user.email=simulacion@example.com add credencial-filtrada.txt
+          git -c user.name=simulacion -c user.email=simulacion@example.com commit -q -m "simulacion: credencial filtrada"
+
       - name: gitleaks detect (falla si encuentra credenciales)
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
             detect --source /repo --redact --no-banner --exit-code 1
 
+  # ── 2d. Auditoria de cumplimiento (EP3 - IE5/IE6). Controles CRITICOS bloquean ──
+  auditoria:
+    name: Auditoria de cumplimiento
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      violaciones: ${{ steps.auditar.outputs.violaciones }}
+      advertencias: ${{ steps.auditar.outputs.advertencias }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Instalar dependencias del auditor (PyYAML)
+        run: |
+          # El runner suele traer PyYAML; si no, se instala para el usuario
+          python3 -c "import yaml" 2>/dev/null \
+            || python3 -m pip install --quiet --user --break-system-packages "pyyaml==6.0.2"
+
+      - name: "SIMULACION IE6: quitar runAsNonRoot del backend (solo en el runner)"
+        if: env.SIMULAR_FALLA == 'cumplimiento'
+        run: |
+          echo "::warning::SIMULACION: el backend de Kubernetes pasa a poder ejecutarse como root"
+          sed -i 's/runAsNonRoot: true/runAsNonRoot: false/' k8s/backend.yaml
+          grep -n "runAsNonRoot" k8s/backend.yaml
+
+      - name: Auditar politicas (CIS, Pod Security Standards, OWASP, OpenSSF, ISO 27001)
+        id: auditar
+        run: |
+          python3 scripts/auditoria_cumplimiento.py \
+            --reporte-md reporte-cumplimiento.md \
+            --reporte-json reporte-cumplimiento.json
+
+      - name: Publicar reporte en el resumen del run
+        if: always()
+        run: '[ -f reporte-cumplimiento.md ] && cat reporte-cumplimiento.md >> "$GITHUB_STEP_SUMMARY" || true'
+
+      - name: Guardar reporte de auditoria (evidencia)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reporte-cumplimiento
+          path: reporte-cumplimiento.*
+          if-no-files-found: ignore
+
   # ── 3. Construccion de las imagenes Docker (backend y frontend) ──
   build-image:
     name: Construir imagenes Docker
     runs-on: ubuntu-latest
-    needs: [test, sonar, secretos]
+    needs: [test, sonar, secretos, auditoria]
     if: >-
       always() && needs.test.result == 'success' && needs.secretos.result == 'success' &&
-      needs.sonar.result == 'success'
+      needs.sonar.result == 'success' && needs.auditoria.result == 'success'
     permissions:
       contents: read
     outputs:
@@ -266,16 +370,21 @@ jobs:
   deploy-staging:
     name: Desplegar en staging (simulado)
     runs-on: ubuntu-latest
-    needs: [build-image, scan-image, validar-k8s, k8s-kind]
+    needs: [test, auditoria, build-image, scan-image, validar-k8s, k8s-kind]
     # Solo se despliega desde ramas de integracion, nunca desde un PR
     if: github.event_name != 'pull_request'
     environment:
       name: staging
     permissions:
       contents: read
+    outputs:
+      duracion: ${{ steps.desplegar.outputs.duracion }}
+      lead_time: ${{ steps.desplegar.outputs.lead_time }}
     env:
       BACKEND_IMAGE: ${{ needs.build-image.outputs.image }}
       FRONTEND_IMAGE: ${{ needs.build-image.outputs.frontend }}
+      # App + monitoreo (Prometheus, Grafana, Loki, Alloy, Pushgateway)
+      COMPOSE_FILE: docker-compose.yml:docker-compose.monitoring.yml
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -286,14 +395,25 @@ jobs:
       - name: Cargar imagenes construidas
         run: gunzip -c imagen.tar.gz | docker load
 
-      - name: Levantar el stack con Docker Compose y esperar a que este saludable
+      - name: Levantar el stack (app + monitoreo) con Docker Compose y esperar a que este saludable
+        id: desplegar
         run: |
           # Clave de la base de datos: secret si existe; si no, aleatoria (runner efimero)
           DB_PASSWORD="${{ secrets.STAGING_DB_PASSWORD }}"
           [ -n "$DB_PASSWORD" ] || DB_PASSWORD=$(openssl rand -hex 16)
           echo "::add-mask::$DB_PASSWORD"
           echo "DB_PASSWORD=$DB_PASSWORD" >> "$GITHUB_ENV"
-          DB_PASSWORD="$DB_PASSWORD" docker compose up -d --wait --wait-timeout 180
+          GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)
+          echo "::add-mask::$GRAFANA_ADMIN_PASSWORD"
+          echo "GRAFANA_ADMIN_PASSWORD=$GRAFANA_ADMIN_PASSWORD" >> "$GITHUB_ENV"
+          # EP3 - IE3: se mide el tiempo de despliegue
+          INICIO=$(date +%s)
+          DB_PASSWORD="$DB_PASSWORD" GRAFANA_ADMIN_PASSWORD="$GRAFANA_ADMIN_PASSWORD" \
+            docker compose up -d --wait --wait-timeout 240
+          FIN=$(date +%s)
+          echo "duracion=$((FIN - INICIO))" >> "$GITHUB_OUTPUT"
+          echo "lead_time=$((FIN - $(git log -1 --format=%ct)))" >> "$GITHUB_OUTPUT"
+          echo "Despliegue saludable en $((FIN - INICIO)) s"
 
       - name: Smoke test - health, version desplegada y frontend
         run: |
@@ -307,6 +427,68 @@ jobs:
           echo "OK: /productos exige autenticacion (401 sin token)"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/)" = "200"
           echo "OK: frontend sirve la SPA"
+
+      # ── EP3 - IE1/IE2/IE3: el monitoreo se verifica automaticamente en cada despliegue ──
+      - name: Generar trafico y publicar las metricas del pipeline en el Pushgateway
+        env:
+          COVERAGE: ${{ needs.test.outputs.cobertura }}
+          TESTS_TOTAL: ${{ needs.test.outputs.pruebas }}
+          TESTS_FAILED: ${{ needs.test.outputs.fallidas }}
+          VIOLACIONES: ${{ needs.auditoria.outputs.violaciones }}
+          ADVERTENCIAS: ${{ needs.auditoria.outputs.advertencias }}
+          DEPLOY_COMPOSE_SECONDS: ${{ steps.desplegar.outputs.duracion }}
+          LEAD_TIME_SECONDS: ${{ steps.desplegar.outputs.lead_time }}
+          SUCCESS: "1"
+        run: |
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null http://localhost:8080/info
+            curl -s -o /dev/null http://localhost:8080/productos
+          done
+          bash scripts/metricas_ci.sh ci-metrics.prom
+          curl -fsS --data-binary @ci-metrics.prom http://localhost:9091/metrics/job/cicd
+
+      - name: Verificar observabilidad (metricas, alertas, logs y dashboards)
+        run: |
+          consulta() {  # cantidad de series que devuelve una consulta PromQL
+            curl -fsS --get http://localhost:9090/api/v1/query --data-urlencode "query=$1" | jq '.data.result | length'
+          }
+          esperar() {  # descripcion consulta
+            for i in $(seq 1 30); do
+              [ "$(consulta "$2")" -gt 0 ] && { echo "OK: $1"; return 0; }
+              sleep 5
+            done
+            echo "::error::Monitoreo: no aparece '$1' en Prometheus ($2)"; return 1
+          }
+          esperar "backend arriba (up=1)" 'up{job="pedidos360-backend"} == 1'
+          esperar "metricas HTTP del backend" 'http_server_requests_seconds_count{application="pedidos360-backend"}'
+          esperar "uso de CPU y memoria JVM" 'process_cpu_usage{application="pedidos360-backend"}'
+          esperar "metricas del pipeline (cobertura)" 'pipeline_coverage_ratio'
+          esperar "metricas del pipeline (tiempo de despliegue)" 'pipeline_deploy_duration_seconds'
+
+          REGLAS=$(curl -fsS http://localhost:9090/api/v1/rules | jq '[.data.groups[].rules[]] | length')
+          echo "Reglas de alerta cargadas: $REGLAS"; test "$REGLAS" -ge 6
+
+          for i in $(seq 1 30); do
+            LINEAS=$(curl -fsS --get http://localhost:3100/loki/api/v1/query_range \
+              --data-urlencode 'query={service="backend"}' --data-urlencode 'limit=20' \
+              | jq '[.data.result[].values[]] | length' || echo 0)
+            [ "$LINEAS" -gt 0 ] && break
+            sleep 5
+          done
+          echo "Lineas de log del backend en Loki: $LINEAS"; test "$LINEAS" -gt 0
+
+          DASH=$(curl -fsS "http://localhost:3000/api/search?query=Pedidos360" | jq length)
+          echo "Dashboards de Grafana cargados: $DASH"; test "$DASH" -ge 2
+
+          {
+            echo "### Observabilidad verificada en staging"
+            echo "| Componente | Resultado |"
+            echo "|---|---|"
+            echo "| Prometheus: backend \`up\` | $(consulta 'up{job="pedidos360-backend"} == 1') instancia(s) |"
+            echo "| Reglas de alerta | $REGLAS |"
+            echo "| Loki: lineas de log del backend | $LINEAS |"
+            echo "| Grafana: dashboards | $DASH |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trazabilidad - verificar el commit de las imagenes
         run: |
@@ -326,7 +508,7 @@ jobs:
 
       - name: Logs si algo falla
         if: failure()
-        run: docker compose logs --no-color | tail -150
+        run: docker compose logs --no-color | tail -200
 
       - name: Bajar el stack
         if: always()
@@ -397,15 +579,21 @@ jobs:
       - name: kubeconform - validar esquema de los manifiestos
         run: |
           curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
-          ./kubeconform -strict -summary k8s/
+          # Los esquemas de ServiceMonitor (CRD de Prometheus Operator) vienen del catalogo de CRDs
+          ./kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            k8s/
 
   # ── 8. Orquestacion real: despliega en un cluster Kubernetes efimero (kind) ──
   k8s-kind:
     name: Probar en Kubernetes (kind)
     runs-on: ubuntu-latest
-    needs: [build-image, scan-image]
+    needs: [test, auditoria, build-image, scan-image]
     permissions:
       contents: read
+    outputs:
+      duracion: ${{ steps.aplicar.outputs.duracion }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -430,18 +618,63 @@ jobs:
           sed -i "s#image: ghcr.io/bluepoint25/pedidos360-backend:latest#image: $BACKEND_IMAGE#; s#imagePullPolicy: Always#imagePullPolicy: IfNotPresent#" k8s/backend.yaml
           sed -i "s#image: ghcr.io/bluepoint25/pedidos360-frontend:latest#image: $FRONTEND_IMAGE#; s#imagePullPolicy: Always#imagePullPolicy: IfNotPresent#" k8s/frontend.yaml
 
-      - name: Aplicar manifiestos (el Secret se crea fuera del repositorio)
+      # ── EP3 - IE2: el monitoreo se instala automaticamente en el cluster ──
+      - name: Instalar metrics-server (CPU/memoria para HPA y kubectl top)
         run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+          # kind usa certificados autofirmados en el kubelet
+          kubectl -n kube-system patch deployment metrics-server --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+
+      - name: Instalar Prometheus + Grafana (kube-prometheus-stack)
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo update
+          GRAFANA_PASS=$(openssl rand -hex 16)
+          echo "::add-mask::$GRAFANA_PASS"
+          helm upgrade --install monitoreo prometheus-community/kube-prometheus-stack \
+            --namespace monitoring --create-namespace \
+            -f monitoring/k8s/kube-prometheus-stack-values.yaml \
+            --set grafana.adminPassword="$GRAFANA_PASS" \
+            --wait --timeout 10m
+          echo "### Monitoreo en Kubernetes" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Chart: \`$(helm -n monitoring list -o json | jq -r '.[0].chart')\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cargar alertas y dashboards versionados en el cluster
+        run: |
+          # Las alertas salen del MISMO archivo que usa Docker Compose (una sola fuente)
+          python3 -c "import yaml" 2>/dev/null \
+            || python3 -m pip install --quiet --user --break-system-packages "pyyaml==6.0.2"
+          python3 - <<'PY'
+          import yaml
+          reglas = yaml.safe_load(open("monitoring/prometheus/alertas.yml"))
+          cr = {"apiVersion": "monitoring.coreos.com/v1", "kind": "PrometheusRule",
+                "metadata": {"name": "pedidos360-alertas", "namespace": "monitoring"},
+                "spec": reglas}
+          yaml.safe_dump(cr, open("prometheusrule.yaml", "w"), allow_unicode=True, sort_keys=False)
+          PY
+          kubectl apply -f prometheusrule.yaml
+          kubectl -n monitoring create configmap dashboard-pedidos360 \
+            --from-file=monitoring/grafana/dashboards/pedidos360-servicio-cicd.json \
+            --dry-run=client -o yaml | kubectl label --local -f - grafana_dashboard=1 -o yaml | kubectl apply -f -
+          kubectl apply -f k8s/monitoring/pushgateway.yaml
+          kubectl -n monitoring rollout status deployment/pushgateway --timeout=120s
+
+      - name: Aplicar manifiestos (el Secret se crea fuera del repositorio)
+        id: aplicar
+        run: |
+          INICIO=$(date +%s)
           kubectl create namespace pedidos360 --dry-run=client -o yaml | kubectl apply -f -
           kubectl -n pedidos360 create secret generic db-credentials \
             --from-literal=username=pedidos --from-literal=password="$(openssl rand -hex 12)"
           kubectl apply -f k8s/postgres.yaml -f k8s/backend.yaml -f k8s/frontend.yaml
-
-      - name: Esperar a que los pods esten listos
-        run: |
+          kubectl apply -f k8s/monitoring/servicemonitor.yaml
           kubectl -n pedidos360 rollout status statefulset/db --timeout=180s
           kubectl -n pedidos360 rollout status deployment/backend --timeout=240s
           kubectl -n pedidos360 rollout status deployment/frontend --timeout=120s
+          FIN=$(date +%s)
+          echo "duracion=$((FIN - INICIO))" >> "$GITHUB_OUTPUT"
+          echo "Despliegue en Kubernetes listo en $((FIN - INICIO)) s"
           kubectl -n pedidos360 get pods,svc,hpa
 
       - name: Smoke test dentro del cluster y verificacion del commit
@@ -452,6 +685,73 @@ jobs:
           echo
           grep -q "\"commit\":\"${GITHUB_SHA}\"" info.json
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/productos)" = "401"
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:18080/info; done
+
+      - name: Verificar observabilidad en el cluster (Prometheus, alertas, Grafana, CPU/memoria)
+        env:
+          COVERAGE: ${{ needs.test.outputs.cobertura }}
+          TESTS_TOTAL: ${{ needs.test.outputs.pruebas }}
+          TESTS_FAILED: ${{ needs.test.outputs.fallidas }}
+          VIOLACIONES: ${{ needs.auditoria.outputs.violaciones }}
+          ADVERTENCIAS: ${{ needs.auditoria.outputs.advertencias }}
+          DEPLOY_K8S_SECONDS: ${{ steps.aplicar.outputs.duracion }}
+          SUCCESS: "1"
+        run: |
+          kubectl -n monitoring port-forward svc/kps-prometheus 19090:9090 &
+          kubectl -n monitoring port-forward svc/pushgateway 19091:9091 &
+          kubectl -n monitoring port-forward svc/grafana 13000:80 &
+          sleep 8
+          bash scripts/metricas_ci.sh ci-metrics.prom
+          curl -fsS --data-binary @ci-metrics.prom http://localhost:19091/metrics/job/cicd
+
+          consulta() { curl -fsS --get http://localhost:19090/api/v1/query --data-urlencode "query=$1" | jq '.data.result | length'; }
+          esperar() {
+            for i in $(seq 1 36); do
+              [ "$(consulta "$2")" -gt 0 ] && { echo "OK: $1"; return 0; }
+              sleep 5
+            done
+            echo "::error::Monitoreo en Kubernetes: no aparece '$1' ($2)"; return 1
+          }
+          esperar "las 2 replicas del backend scrapeadas" 'count(up{job="pedidos360-backend"} == 1) >= 2'
+          esperar "metricas HTTP del backend" 'http_server_requests_seconds_count{application="pedidos360-backend"}'
+          esperar "CPU por pod (cAdvisor)" 'container_cpu_usage_seconds_total{namespace="pedidos360"}'
+          esperar "memoria por pod" 'container_memory_working_set_bytes{namespace="pedidos360"}'
+          esperar "replicas (kube-state-metrics)" 'kube_deployment_status_replicas_available{namespace="pedidos360"}'
+          esperar "metricas del pipeline" 'pipeline_coverage_ratio'
+          REGLAS=$(curl -fsS http://localhost:19090/api/v1/rules | jq '[.data.groups[] | select(.name | startswith("pedidos360")) | .rules[]] | length')
+          echo "Reglas de alerta Pedidos360 en el cluster: $REGLAS"; test "$REGLAS" -ge 6
+
+          for i in $(seq 1 24); do
+            DASH=$(curl -fsS "http://localhost:13000/api/search?query=Pedidos360" | jq length || echo 0)
+            [ "$DASH" -ge 1 ] && break
+            sleep 5
+          done
+          echo "Dashboard Pedidos360 en Grafana del cluster: $DASH"; test "$DASH" -ge 1
+
+          {
+            echo "- Despliegue de la app: **$DEPLOY_K8S_SECONDS s**"
+            echo "- Reglas de alerta Pedidos360: **$REGLAS**"
+            echo "- Dashboard en Grafana: **$DASH**"
+            echo ""
+            echo '```'
+            kubectl top pods -n pedidos360 2>/dev/null || echo "metrics-server aun sin datos"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar logs de los pods (evidencia de logging)
+        if: always()
+        run: |
+          mkdir -p logs-k8s
+          for d in backend frontend; do kubectl -n pedidos360 logs deployment/$d --all-containers --tail=500 > logs-k8s/$d.log 2>&1 || true; done
+          kubectl -n pedidos360 logs statefulset/db --tail=200 > logs-k8s/db.log 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > logs-k8s/eventos.txt 2>&1 || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: logs-kubernetes
+          path: logs-k8s/
+          retention-days: 7
 
       - name: Diagnostico si falla
         if: failure()
@@ -459,3 +759,83 @@ jobs:
           kubectl -n pedidos360 get pods -o wide
           kubectl -n pedidos360 describe pods | tail -80
           kubectl -n pedidos360 logs deployment/backend --tail=80 || true
+          kubectl -n monitoring get pods || true
+
+  # ── 9. Metricas del pipeline (EP3 - IE3): se ejecuta SIEMPRE, tambien si algo fallo ──
+  metricas-ci:
+    name: Metricas del pipeline (dashboard CI/CD)
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [test, sonar, secretos, auditoria, build-image, scan-image, validar-k8s, k8s-kind, deploy-staging]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Calcular metricas y publicar el tablero del run
+        env:
+          COVERAGE: ${{ needs.test.outputs.cobertura }}
+          TESTS_TOTAL: ${{ needs.test.outputs.pruebas }}
+          TESTS_FAILED: ${{ needs.test.outputs.fallidas }}
+          VIOLACIONES: ${{ needs.auditoria.outputs.violaciones }}
+          ADVERTENCIAS: ${{ needs.auditoria.outputs.advertencias }}
+          DEPLOY_COMPOSE_SECONDS: ${{ needs.deploy-staging.outputs.duracion }}
+          DEPLOY_K8S_SECONDS: ${{ needs.k8s-kind.outputs.duracion }}
+          LEAD_TIME_SECONDS: ${{ needs.deploy-staging.outputs.lead_time }}
+          R_TEST: ${{ needs.test.result }}
+          R_SONAR: ${{ needs.sonar.result }}
+          R_SECRETOS: ${{ needs.secretos.result }}
+          R_AUDITORIA: ${{ needs.auditoria.result }}
+          R_BUILD: ${{ needs.build-image.result }}
+          R_TRIVY: ${{ needs.scan-image.result }}
+          R_K8S_VALID: ${{ needs.validar-k8s.result }}
+          R_K8S: ${{ needs.k8s-kind.result }}
+          R_DEPLOY: ${{ needs.deploy-staging.result }}
+        run: |
+          # El pipeline esta aprobado si ninguna etapa fallo (skipped en PR es normal para deploy)
+          SUCCESS=1
+          for R in "$R_TEST" "$R_SONAR" "$R_SECRETOS" "$R_AUDITORIA" "$R_BUILD" "$R_TRIVY" "$R_K8S_VALID" "$R_K8S" "$R_DEPLOY"; do
+            [ "$R" = "failure" ] || [ "$R" = "cancelled" ] && SUCCESS=0
+          done
+          # Si una puerta fallo, las siguientes quedan "skipped": tambien es un pipeline detenido
+          [ "$R_BUILD" = "skipped" ] && SUCCESS=0
+          export SUCCESS
+          bash scripts/metricas_ci.sh ci-metrics.prom
+
+          icono() { case "$1" in success) echo "✅";; failure) echo "❌";; skipped) echo "⏭️ detenido/omitido";; *) echo "⚠️ $1";; esac; }
+          pct() { [ -n "$1" ] && awk -v c="$1" 'BEGIN{printf "%.1f %%", c*100}' || echo "s/d"; }
+          {
+            echo "## Tablero CI/CD del run #${GITHUB_RUN_NUMBER}"
+            echo ""
+            if [ "$SUCCESS" = "1" ]; then echo "**Resultado: ✅ APROBADO**"; else echo "**Resultado: ❌ PIPELINE DETENIDO** (una puerta de calidad/seguridad/cumplimiento fallo)"; fi
+            [ "$SIMULAR_FALLA" = "ninguna" ] || echo "> Run de demostracion IE6: falla simulada = **$SIMULAR_FALLA**"
+            echo ""
+            echo "| Metrica | Valor |"
+            echo "|---|---|"
+            echo "| Cobertura de pruebas (minimo 80 %) | $(pct "$COVERAGE") |"
+            echo "| Pruebas ejecutadas / fallidas | ${TESTS_TOTAL:-s/d} / ${TESTS_FAILED:-s/d} |"
+            echo "| Violaciones criticas / advertencias de cumplimiento | ${VIOLACIONES:-s/d} / ${ADVERTENCIAS:-s/d} |"
+            echo "| Tiempo de despliegue Compose | ${DEPLOY_COMPOSE_SECONDS:-s/d} s |"
+            echo "| Tiempo de despliegue Kubernetes | ${DEPLOY_K8S_SECONDS:-s/d} s |"
+            echo "| Lead time (commit a staging) | ${LEAD_TIME_SECONDS:-s/d} s |"
+            echo ""
+            echo "| Etapa | Estado |"
+            echo "|---|---|"
+            echo "| Pruebas y cobertura | $(icono "$R_TEST") |"
+            echo "| SonarQube (quality gate) | $(icono "$R_SONAR") |"
+            echo "| Secretos (gitleaks) | $(icono "$R_SECRETOS") |"
+            echo "| Auditoria de cumplimiento | $(icono "$R_AUDITORIA") |"
+            echo "| Construccion de imagenes | $(icono "$R_BUILD") |"
+            echo "| Trivy | $(icono "$R_TRIVY") |"
+            echo "| Validacion manifiestos K8s | $(icono "$R_K8S_VALID") |"
+            echo "| Kubernetes (kind) + monitoreo | $(icono "$R_K8S") |"
+            echo "| Staging (Compose) + monitoreo | $(icono "$R_DEPLOY") |"
+            echo ""
+            echo "Para verlo en Grafana: descargar el artefacto **metricas-ci** (ver \`monitoring/ci-metrics/README.md\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: metricas-ci
+          path: ci-metrics.prom
+          retention-days: 30

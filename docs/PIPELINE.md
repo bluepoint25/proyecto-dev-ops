@@ -1,4 +1,7 @@
-# Pipeline CI/CD del microservicio Pedidos360 (Evaluación Parcial 2)
+# Pipeline CI/CD del microservicio Pedidos360 (Evaluaciones Parciales 2 y 3)
+
+> **EP3:** la observabilidad está en [`OBSERVABILIDAD.md`](OBSERVABILIDAD.md) y las políticas de
+> cumplimiento y la demostración de bloqueo en [`CUMPLIMIENTO.md`](CUMPLIMIENTO.md).
 
 Workflow: [`.github/workflows/cicd-backend.yml`](../.github/workflows/cicd-backend.yml)
 
@@ -15,9 +18,13 @@ Workflow: [`.github/workflows/cicd-backend.yml`](../.github/workflows/cicd-backe
  └────────┘   └─────────┘   └─────────────┘   └────────────┘   │ + push a GHCR  │
       │                                                         └────────────────┘
       ├──► secretos (gitleaks): puerta adicional antes de build-image
+      ├──► auditoria (cumplimiento, EP3): puerta adicional antes de build-image
       └──► validar-k8s (kubeconform) ──┐
                                         ├──► deploy-staging ──► release-produccion (main + aprobación)
  build-image ──► scan-image ──► k8s-kind ┘     (Compose + smoke)   (GHCR v<run>/SHA + GitHub Release)
+                                (+ Prometheus/Grafana)  (+ Prometheus/Grafana/Loki)
+
+ metricas-ci (siempre, EP3): tablero del run + ci-metrics.prom para Grafana
 ```
 
 Cada etapa usa `needs`, por lo que **una falla bloquea todo lo posterior**.
@@ -28,12 +35,14 @@ Cada etapa usa `needs`, por lo que **una falla bloquea todo lo posterior**.
 | `dependency-review` | En PRs revisa las dependencias nuevas/cambiadas (requiere *Dependency graph* activo en el repo) | Una dependencia nueva tiene vulnerabilidad HIGH o superior | IE3 |
 | `sonar` | Levanta SonarQube Community como contenedor efímero en el runner (sin cuenta, sin costo, sin secretos) y analiza con `sonar.qualitygate.wait=true` | El quality gate falla | IE3 |
 | `secretos` | gitleaks revisa todo el historial buscando credenciales | Encuentra una credencial | IE3 |
+| `auditoria` (EP3) | `scripts/auditoria_cumplimiento.py`: políticas CIS, Pod Security Standards, OWASP, OpenSSF e ISO 27001 sobre Dockerfiles, manifiestos, configuración y workflows | Un control **crítico** no se cumple | EP3 IE5/IE6 |
 | `build-image` | Construye las imágenes de backend y frontend (multi-stage); las etiqueta con el SHA del commit | El build falla | IE1 |
 | `scan-image` | Trivy escanea ambas imágenes | Hay vulnerabilidades HIGH/CRITICAL con corrección disponible | IE3 |
-| `deploy-staging` | `docker compose up --wait` (db + backend + frontend) con las imágenes construidas, smoke tests y verificación del commit | Compose no queda saludable, un smoke test falla o el commit no coincide | IE4 |
+| `deploy-staging` | `docker compose up --wait` (db + backend + frontend **+ Prometheus, Grafana, Loki, Alloy, Pushgateway**) con las imágenes construidas, smoke tests, verificación del commit, medición del tiempo de despliegue y verificación del monitoreo | Compose no queda saludable, un smoke test falla, el commit no coincide o el monitoreo no recibe métricas/logs | IE4 · EP3 IE1/IE2 |
 | `release-produccion` | Solo en `main`, con aprobación del entorno `production`: publica imágenes en GHCR (`<SHA>`, `v<run>`, `latest`) y crea un GitHub Release con el commit | Falla el login/push o el revisor rechaza | IE4 |
 | `validar-k8s` | kubeconform valida el esquema de `k8s/` | Un manifiesto es inválido (bloquea `deploy-staging`) | IE5 |
-| `k8s-kind` | Crea un cluster Kubernetes efímero (kind), despliega Postgres + backend + frontend, espera `rollout status` y verifica `/info` y el commit | Un pod no queda listo o el smoke test falla (bloquea `deploy-staging`) | IE5 |
+| `k8s-kind` | Crea un cluster Kubernetes efímero (kind), instala **metrics-server y kube-prometheus-stack**, carga alertas y dashboard, despliega Postgres + backend + frontend, espera `rollout status`, verifica `/info`, el commit y que Prometheus reciba métricas de las réplicas | Un pod no queda listo, el smoke test falla o el monitoreo no funciona (bloquea `deploy-staging`) | IE5 · EP3 IE2 |
+| `metricas-ci` (EP3) | Se ejecuta siempre: tablero del run (cobertura, pruebas, cumplimiento, tiempos de despliegue, estado de cada etapa) y artefacto `metricas-ci` | — | EP3 IE3 |
 
 Además **Dependabot** (`.github/dependabot.yml`) revisa semanalmente Maven, npm, Docker y GitHub Actions y abre PRs hacia `develop`.
 
@@ -89,7 +98,7 @@ Se puede seguir un cambio de punta a punta:
 1. No se requiere cuenta ni token de Sonar: el pipeline levanta su propio SonarQube. (Alternativa: si prefieren SonarCloud, que es gratis para repos públicos, reemplazar el job `sonar`.)
 2. (Opcional) secret `STAGING_DB_PASSWORD`; sin él se usa un valor de ejemplo solo válido en el runner efímero.
 3. *Settings → Actions → General → Workflow permissions*: permitir lectura y escritura para publicar en GHCR.
-4. *Settings → Branches*: regla de protección en `main` que exija los checks `Pruebas unitarias y cobertura`, `Analisis de codigo (SonarQube)`, `Escaneo de secretos (gitleaks)`, `Escaneo de seguridad (Trivy)` y `Probar en Kubernetes (kind)`.
+4. *Settings → Branches*: regla de protección en `main` que exija los checks `Pruebas unitarias y cobertura`, `Analisis de codigo (SonarQube)`, `Escaneo de secretos (gitleaks)`, `Auditoria de cumplimiento`, `Escaneo de seguridad (Trivy)`, `Validar manifiestos Kubernetes` y `Probar en Kubernetes (kind)`. Se puede aplicar con `bash scripts/proteger-rama-main.sh` (ver `docs/CUMPLIMIENTO.md`).
 5. *Settings → Environments*: crear `staging` y `production`; en `production` agregar *Required reviewers* (aprobación manual antes del release).
 
 
@@ -114,6 +123,26 @@ con plugins de revisión (Octopus).
 
 **Lo que NO se hizo con IA:**
 - Las decisiones de arquitectura del microservicio original (EP1) son propias del equipo.
+
+### Evaluación Parcial 3
+
+**Herramienta utilizada:** Claude (Anthropic, modelo Claude Opus 5.5), asistente con acceso a la carpeta del proyecto.
+
+**Para qué se usó:**
+- Generar el borrador de la configuración de monitoreo: dependencias Micrometer, `docker-compose.monitoring.yml`,
+  configuración de Prometheus, alertas, Alloy, Grafana y los dashboards en `monitoring/`.
+- Generar los manifiestos de monitoreo de Kubernetes (`k8s/monitoring/`) y los valores de kube-prometheus-stack.
+- Generar el script de auditoría `scripts/auditoria_cumplimiento.py`, `scripts/metricas_ci.sh`,
+  `scripts/proteger-rama-main.sh` y los cambios del workflow `cicd-backend.yml` (jobs `auditoria`, `metricas-ci`,
+  monitoreo en `deploy-staging` y `k8s-kind`, y la simulación de fallas).
+- Redactar el borrador técnico de `docs/OBSERVABILIDAD.md` y `docs/CUMPLIMIENTO.md`.
+
+**Cómo se validó:** *(completar por el equipo: qué ejecutaron, qué revisaron y qué corrigieron)*
+
+**Lo que NO se hizo con IA:** las conclusiones y reflexiones individuales ([`CONCLUSIONES.md`](CONCLUSIONES.md)),
+redactadas por cada integrante.
+
+**Referencia:** Anthropic. (2026). *Claude* [Modelo de lenguaje]. https://claude.ai
 
 **Referencia:** Anthropic. (2026). *Claude Code* [Herramienta de programación asistida por IA].
 https://claude.com/claude-code

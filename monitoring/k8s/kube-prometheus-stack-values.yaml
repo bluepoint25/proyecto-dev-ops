@@ -1,0 +1,52 @@
+# EP3 - IE2: valores del chart kube-prometheus-stack (Prometheus + Grafana +
+# kube-state-metrics + node-exporter) para el cluster Kubernetes.
+# Instalacion (la hace el pipeline en el job k8s-kind):
+#   helm upgrade --install monitoreo prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f monitoring/k8s/kube-prometheus-stack-values.yaml \
+#     --set grafana.adminPassword=<clave>
+fullnameOverride: kps
+
+# Sin Alertmanager: en el entorno academico no hay receptor (correo/Slack).
+# Las alertas se ven igual en Prometheus y Grafana.
+alertmanager:
+  enabled: false
+
+# Componentes del plano de control que kind no expone (evita alertas falsas)
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    # Toma TODOS los ServiceMonitor y PrometheusRule del cluster, no solo los del chart
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 1d
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits:   { cpu: "1", memory: 1Gi }
+
+grafana:
+  fullnameOverride: grafana
+  # Lectura anonima (rol Viewer) para revisar dashboards; administrar requiere la clave
+  grafana.ini:
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 512Mi }

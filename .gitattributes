@@ -1,0 +1,7 @@
+# Normaliza los finales de linea en el repositorio (LF). Evita que Windows
+# marque archivos como modificados solo por CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary

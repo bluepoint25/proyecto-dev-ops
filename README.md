@@ -1,6 +1,7 @@
 # Pedidos360
 
-Sistema FullStack seguro desplegado en AWS. Un frontend en **React** se autentica
+Sistema FullStack seguro desplegado en AWS, con pipeline CI/CD, observabilidad
+(Prometheus, Grafana, Loki) y auditoría de cumplimiento automatizada. Un frontend en **React** se autentica
 contra **AWS Cognito** mediante **OAuth2 Authorization Code + PKCE** y consume un
 backend **Spring Boot** protegido por un **API Gateway con JWT Authorizer** y
 autorización por scopes. El backend corre en **ECS Fargate** y persiste los datos
@@ -88,6 +89,14 @@ proyecto/
 │   │   └── DataSeeder.java           productos iniciales
 │   ├── Dockerfile                compila con Maven y corre el jar (linux/amd64)
 │   └── publicar-ecs.sh           build + push a ECR + redeploy ECS
+├── monitoring/                   Observabilidad (EP3)
+│   ├── prometheus/               scrape y alertas
+│   ├── grafana/                  datasources y dashboards versionados
+│   ├── alloy/                    recolector de logs → Loki
+│   └── k8s/                      valores de kube-prometheus-stack
+├── k8s/                          manifiestos (k8s/monitoring: ServiceMonitor, Pushgateway)
+├── scripts/                      auditoría de cumplimiento, métricas CI, protección de rama
+├── docs/                         PIPELINE, OBSERVABILIDAD, CUMPLIMIENTO, CONCLUSIONES
 ├── terraform/                    Infraestructura como código
 │   ├── cognito.tf                User Pool, cliente SPA, grupos, resource server
 │   ├── lambda.tf                 Lambda Pre-Token Generation
@@ -108,6 +117,7 @@ proyecto/
 | POST   | `/productos`  | `productos/write` | Crea un producto      |
 | GET    | `/info`       | público           | Metadatos del servicio |
 | GET    | `/actuator/health` | público      | Health check de ECS   |
+| GET    | `/actuator/prometheus` | red interna | Métricas para Prometheus (no se publica en API Gateway/Ingress) |
 
 ---
 
@@ -160,7 +170,7 @@ Workflows de GitHub Actions en `.github/workflows/`:
 | `frontend-build.yml`  | push a `frontend/**`, PR a `main`   | `npm install` + `npm run build`           |
 | `frontend-deploy.yml` | manual                              | build + publicar en Amplify               |
 | `backend-deploy.yml`  | manual                              | build imagen + push ECR + redeploy ECS    |
-| `cicd-backend.yml`    | push a `main`/`develop`, PR a `main` | **Pipeline completo (EP2)**: test + Jacoco → SonarQube → imagen Docker → Trivy → deploy en staging con Docker Compose |
+| `cicd-backend.yml`    | push a `main`/`develop`, PR, manual | **Pipeline completo (EP2 + EP3)**: test + Jacoco → SonarQube → gitleaks → auditoría de cumplimiento → imagen Docker → Trivy → Kubernetes (kind) + monitoreo → staging con Compose + monitoreo → métricas del pipeline |
 
 ### Pipeline CI/CD del backend (Evaluación Parcial 2)
 
@@ -195,6 +205,29 @@ Dependabot revisa dependencias semanalmente (`.github/dependabot.yml`).
 
 Los pipelines de despliegue requieren los secrets `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN` en el repositorio.
+
+---
+
+## Observabilidad y cumplimiento (Evaluación Parcial 3)
+
+| Indicador | Qué se implementó | Documentación |
+|-----------|-------------------|---------------|
+| IE1 Monitoreo | Métricas (Micrometer + Prometheus), logs JSON (Alloy + Loki), correlación por `traceId`, 8 alertas | [`docs/OBSERVABILIDAD.md`](docs/OBSERVABILIDAD.md) |
+| IE2 Orquestación + monitoreo | Kubernetes (kind) con kube-prometheus-stack, metrics-server, ServiceMonitor y PrometheusRule instalados y verificados por el pipeline | [`docs/OBSERVABILIDAD.md`](docs/OBSERVABILIDAD.md) §6 |
+| IE3 Dashboards | Grafana *Servicio y CI/CD* (cobertura, tiempo de despliegue, CPU/memoria, errores) y *Logs*; tablero en el *Summary* de cada run | [`monitoring/grafana/dashboards/`](monitoring/grafana/dashboards) |
+| IE4 Documentación | Integración en el pipeline y decisiones que permite cada señal | [`docs/OBSERVABILIDAD.md`](docs/OBSERVABILIDAD.md) §6-7 |
+| IE5 Cumplimiento | SonarQube, auditoría propia (CIS, Pod Security Standards, OWASP, OpenSSF, ISO 27001), branch protection, CODEOWNERS | [`docs/CUMPLIMIENTO.md`](docs/CUMPLIMIENTO.md) |
+| IE6 Bloqueo ante fallas | Toda puerta crítica detiene el pipeline; demostración con `simular_falla` | [`docs/CUMPLIMIENTO.md`](docs/CUMPLIMIENTO.md) §4 |
+
+Levantar la app con monitoreo en local:
+
+```bash
+cp .env.example .env      # cambiar DB_PASSWORD y GRAFANA_ADMIN_PASSWORD
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml --profile demo up -d --build
+# Grafana: http://localhost:3000   Prometheus: http://localhost:9090
+```
+
+Conclusiones y reflexiones del equipo: [`docs/CONCLUSIONES.md`](docs/CONCLUSIONES.md).
 
 ---
 

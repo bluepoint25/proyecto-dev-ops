@@ -61,6 +61,20 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Observabilidad (EP3): metricas en formato Prometheus en /actuator/prometheus.
+             Version gestionada por Spring Boot (BOM). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- Trazabilidad (EP3): agrega traceId y spanId a cada linea de log para
+             seguir una peticion de punta a punta. Version gestionada por Spring Boot. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+
         <!-- Driver PostgreSQL (RDS) -->
         <dependency>
             <groupId>org.postgresql</groupId>

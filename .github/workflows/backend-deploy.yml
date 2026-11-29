@@ -11,6 +11,10 @@ env:
   CLUSTER: pedidos360-cluster
   SERVICE: pedidos360-backend
 
+# Minimo privilegio (EP3, politica REPO-03): el GITHUB_TOKEN solo puede leer el repo
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest

@@ -1,0 +1,27 @@
+# EP3 - IE1/IE2: le dice al Prometheus del cluster (kube-prometheus-stack) que lea
+# las metricas del backend en /actuator/prometheus cada 15 segundos.
+# Requiere los CRDs de Prometheus Operator: aplicar DESPUES de instalar el chart
+# (ver docs/OBSERVABILIDAD.md). El pipeline lo hace en el job k8s-kind.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: pedidos360-backend
+  namespace: pedidos360
+  labels:
+    app: backend
+spec:
+  # El "job" de Prometheus toma el valor de esta etiqueta del Service:
+  # job="pedidos360-backend", igual que en Docker Compose (mismas alertas y dashboard).
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app: backend
+  namespaceSelector:
+    matchNames: [pedidos360]
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s
+      relabelings:
+        - targetLabel: entorno
+          replacement: staging-kubernetes

@@ -30,3 +30,7 @@ Thumbs.db
 
 # Secretos locales
 .env
+
+# Observabilidad / auditoria (EP3): artefactos generados, no se versionan
+monitoring/ci-metrics/*.prom
+reporte-cumplimiento.*

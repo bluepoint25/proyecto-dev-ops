@@ -1,0 +1,10 @@
+# Carga automatica de los dashboards versionados en monitoring/grafana/dashboards
+apiVersion: 1
+providers:
+  - name: pedidos360
+    folder: Pedidos360
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

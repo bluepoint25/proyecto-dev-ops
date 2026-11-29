@@ -1,0 +1,10 @@
+# EP3 - Politica de cumplimiento (IE5): define al responsable de cada parte del repo.
+# GitHub lo asigna automaticamente como revisor en cada Pull Request.
+# Proyecto individual: el responsable es el dueño del repositorio.
+*                       @bluepoint25
+
+# Archivos sensibles: pipeline, infraestructura y politicas
+/.github/               @bluepoint25
+/terraform/             @bluepoint25
+/scripts/               @bluepoint25
+/k8s/                   @bluepoint25

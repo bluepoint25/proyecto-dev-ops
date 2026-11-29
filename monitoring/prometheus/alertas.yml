@@ -1,0 +1,90 @@
+# EP3 - IE1/IE3: reglas de alerta. Prometheus las evalua cada 15 s; las alertas
+# activas se ven en http://localhost:9090/alerts y en Grafana (Alerting).
+# Este archivo es la UNICA fuente: el pipeline lo convierte en PrometheusRule
+# para Kubernetes (job k8s-kind).
+groups:
+  - name: pedidos360-servicio
+    rules:
+      - alert: BackendCaido
+        expr: up{job="pedidos360-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "El backend no responde ({{ $labels.instance }})"
+          description: "Prometheus no puede leer /actuator/prometheus hace mas de 1 minuto. Revisar logs del contenedor/pod."
+
+      - alert: TasaDeErrores5xxAlta
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{application="pedidos360-backend", status=~"5..", uri!~"/actuator.*"}[5m]))
+            /
+            sum(rate(http_server_requests_seconds_count{application="pedidos360-backend", uri!~"/actuator.*"}[5m]))
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Mas del 5 % de las peticiones terminan en error 5xx"
+          description: "Tasa actual: {{ $value | humanizePercentage }}. Revisar el panel de logs filtrando por nivel ERROR."
+
+      - alert: LatenciaP95Alta
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket{application="pedidos360-backend", uri!~"/actuator.*"}[5m]))
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "El 5 % mas lento de las peticiones tarda mas de 1 segundo"
+          description: "p95 actual: {{ $value | humanizeDuration }}."
+
+      - alert: CpuAlta
+        expr: process_cpu_usage{application="pedidos360-backend"} > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "El backend usa mas del 85 % de CPU ({{ $labels.instance }})"
+          description: "Si se mantiene, el HPA de Kubernetes deberia agregar replicas."
+
+      - alert: MemoriaHeapAlta
+        expr: |
+          sum by (instance) (jvm_memory_used_bytes{application="pedidos360-backend", area="heap"})
+          /
+          sum by (instance) (jvm_memory_max_bytes{application="pedidos360-backend", area="heap"} > 0)
+          > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "La memoria heap de la JVM supera el 90 % ({{ $labels.instance }})"
+          description: "Riesgo de OutOfMemoryError (el contenedor se reiniciaria)."
+
+      - alert: ErroresEnLogs
+        expr: sum(increase(logback_events_total{application="pedidos360-backend", level="error"}[5m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mas de 10 lineas de log ERROR en 5 minutos"
+          description: "Revisar el dashboard 'Pedidos360 - Logs'."
+
+  - name: pedidos360-cicd
+    rules:
+      - alert: CoberturaBajoElMinimo
+        expr: pipeline_coverage_ratio < 0.80
+        labels:
+          severity: warning
+        annotations:
+          summary: "La cobertura de pruebas del ultimo pipeline bajo del 80 %"
+          description: "Cobertura: {{ $value | humanizePercentage }}."
+
+      - alert: ViolacionesDeCumplimiento
+        expr: pipeline_compliance_violations > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "El ultimo pipeline tiene violaciones criticas de cumplimiento"
+          description: "{{ $value }} controles criticos no se cumplen. Ver el reporte de auditoria del run."
