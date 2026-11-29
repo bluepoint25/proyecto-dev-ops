@@ -70,6 +70,25 @@ python scripts/auditoria_cumplimiento.py --reporte-md reporte-cumplimiento.md
 | PostgreSQL en Kubernetes corría como **root**, sin `allowPrivilegeEscalation: false` ni `livenessProbe` | `securityContext` con UID 70, `drop: ALL` y `livenessProbe` en `k8s/postgres.yaml` |
 | 4 workflows (EP1) sin `permissions` → el token tenía permisos por defecto | `permissions: contents: read` en cada uno |
 
+### Excepción de riesgo aceptada: nginx del frontend (Trivy)
+
+El 2026-11-29 Trivy **detuvo el pipeline** (IE6) por 6 vulnerabilidades (4 CRITICAL, 2 HIGH) en nginx
+1.30.6 de la imagen base `nginxinc/nginx-unprivileged:stable-alpine`. El arreglo (1.30.7) aún no estaba
+publicado en esa imagen. Se revisó `frontend/nginx.conf` y ninguna es alcanzable con la configuración usada:
+
+| CVE | Componente afectado | ¿Se usa? | Decisión |
+|-----|---------------------|----------|----------|
+| CVE-2026-113425 | Proxy de correo (mail) | No | Excepción |
+| CVE-2026-121810 | HTTP/3 (QUIC) | No | Excepción |
+| CVE-2026-123007 | HTTP/2 (control de flujo) | No | Excepción |
+| CVE-2026-123633 | HTTP/2 (use-after-free) | No | Excepción |
+| CVE-2026-118899 | TLS | No: el TLS termina en el Ingress/Amplify | Excepción |
+| CVE-2026-123634 | Resolver DNS | No: sin directiva `resolver` | Excepción |
+
+Las excepciones están en `.trivyignore` con fecha de vencimiento (`exp:2027-01-31`): al vencer, Trivy vuelve
+a bloquear el pipeline y obliga a revisar si ya existe la imagen corregida. Si en el futuro se activa HTTP/2,
+TLS o `resolver` en nginx, la excepción correspondiente debe eliminarse.
+
 Advertencias que quedan abiertas (no bloquean, decisión documentada): acciones de los workflows de EP1
 fijadas por versión y no por SHA; `:latest` en los manifiestos (el pipeline lo reemplaza por el SHA);
 frontend y PostgreSQL sin sistema de archivos de solo lectura (nginx y Postgres escriben en disco).

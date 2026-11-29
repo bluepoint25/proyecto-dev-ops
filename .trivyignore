@@ -7,3 +7,24 @@ CVE-2026-47884
 
 # Server-Sent Events con vistas: este servicio no usa SSE ni vistas.
 CVE-2026-47890
+
+# ── Frontend (nginx 1.30.6 en nginxinc/nginx-unprivileged:stable-alpine) ──────────
+# EP3 - Aceptacion de riesgo documentada (2026-11-29). El arreglo esta en nginx 1.30.7,
+# que aun no se publica en la imagen base. Se reviso frontend/nginx.conf: el contenedor
+# solo sirve archivos estaticos por HTTP/1.1 en el puerto 8080, sin TLS (lo termina el
+# Ingress/Amplify), sin HTTP/2, sin HTTP/3, sin modulo mail y sin directiva "resolver".
+# Ninguna de estas vulnerabilidades es alcanzable con esa configuracion.
+# "exp:" hace que la excepcion VENZA: desde esa fecha Trivy vuelve a bloquear el
+# pipeline y obliga a revisar si ya existe la imagen corregida.
+
+# Proxy de correo (mail): el modulo mail no esta configurado.
+CVE-2026-113425 exp:2027-01-31
+# HTTP/3 (QUIC): no se usa "listen ... quic".
+CVE-2026-121810 exp:2027-01-31
+# HTTP/2: no se usa "http2" en ningun listen.
+CVE-2026-123007 exp:2027-01-31
+CVE-2026-123633 exp:2027-01-31
+# TLS: el contenedor no escucha con "ssl"; el TLS termina antes (Ingress/Amplify).
+CVE-2026-118899 exp:2027-01-31
+# Resolver DNS: no hay directiva "resolver" ni proxy_pass con nombres dinamicos.
+CVE-2026-123634 exp:2027-01-31
