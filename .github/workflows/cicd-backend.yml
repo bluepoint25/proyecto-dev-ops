@@ -5,14 +5,16 @@ name: CI/CD - Backend
 #   + gitleaks y auditoria de cumplimiento como puertas antes de construir imagenes (EP3)
 #   + monitoreo (Prometheus, Grafana, Loki) desplegado y verificado en staging y Kubernetes (EP3)
 #   + metricas del pipeline publicadas para el dashboard CI/CD (EP3)
+#   + EFT: pruebas dentro del contenedor, Istio + Kiali en Kubernetes, pruebas de
+#     aceptacion antes de produccion, publicacion en Docker Hub y metricas en AWS CloudWatch
+# Se dispara en CADA push a main/develop y en CADA Pull Request (sin filtro de rutas:
+# asi tambien los cambios de documentacion pasan por los checks obligatorios).
 # Cada etapa depende de la anterior: si una falla, el cambio queda bloqueado.
 on:
   push:
     branches: [main, develop]
-    paths: ["backend/**", "frontend/**", "docker-compose*.yml", "k8s/**", "monitoring/**", "scripts/**", ".github/workflows/cicd-backend.yml"]
   pull_request:
     branches: [main, develop]   # develop: PRs de Dependabot y de feature/*
-    paths: ["backend/**", "frontend/**", "docker-compose*.yml", "k8s/**", "monitoring/**", "scripts/**", ".github/workflows/cicd-backend.yml"]
   workflow_dispatch:
     inputs:
       # EP3 - IE6: demuestra que el pipeline se DETIENE ante una falla critica,
@@ -29,6 +31,8 @@ permissions:
 env:
   # En push/PR no hay input: vale "ninguna"
   SIMULAR_FALLA: ${{ github.event.inputs.simular_falla || 'ninguna' }}
+  # Usuario de Docker Hub (publico). El token va en el secret DOCKERHUB_TOKEN.
+  DOCKERHUB_USUARIO: bluepoint27
 
 concurrency:
   group: cicd-${{ github.ref }}
@@ -294,6 +298,16 @@ jobs:
           echo "image=ghcr.io/${OWNER}/pedidos360-backend:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "frontend=ghcr.io/${OWNER}/pedidos360-frontend:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
+      # EFT: las pruebas unitarias se ejecutan DENTRO de un contenedor (etapa "test"
+      # del Dockerfile), con el mismo JDK y Maven que construyen la imagen.
+      - name: Ejecutar pruebas unitarias dentro del contenedor (Dockerfile --target test)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./backend
+          target: test
+          push: false
+          cache-from: type=gha,scope=backend
+
       - name: Construir imagen del backend
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -428,6 +442,10 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/)" = "200"
           echo "OK: frontend sirve la SPA"
 
+      # ── EFT: pruebas de aceptacion. Si una falla, NO se publica a produccion ──
+      - name: Pruebas de aceptacion (requisito para produccion)
+        run: bash scripts/pruebas_aceptacion.sh http://localhost:8080 http://localhost:5173 "$GITHUB_SHA"
+
       # ── EP3 - IE1/IE2/IE3: el monitoreo se verifica automaticamente en cada despliegue ──
       - name: Generar trafico y publicar las metricas del pipeline en el Pushgateway
         env:
@@ -519,7 +537,7 @@ jobs:
   release-produccion:
     name: Publicar release (produccion)
     runs-on: ubuntu-latest
-    needs: [build-image, deploy-staging]
+    needs: [build-image, deploy-staging, publicar-dockerhub]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment:
       name: production
@@ -640,6 +658,21 @@ jobs:
           echo "### Monitoreo en Kubernetes" >> "$GITHUB_STEP_SUMMARY"
           echo "- Chart: \`$(helm -n monitoring list -o json | jq -r '.[0].chart')\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # ── EFT: Istio (malla de servicios) para redes, seguridad mTLS y metricas ──
+      - name: Instalar Istio y sus addons (Prometheus de la malla y Kiali)
+        run: |
+          curl -sSL https://istio.io/downloadIstio | sh -
+          ISTIO_DIR="$PWD/$(ls -d istio-*/ | head -1)"
+          ISTIO_DIR="${ISTIO_DIR%/}"
+          echo "ISTIO_DIR=$ISTIO_DIR" >> "$GITHUB_ENV"
+          "$ISTIO_DIR/bin/istioctl" install -y -f istio/istio-config.yaml
+          kubectl -n istio-system rollout status deployment/istiod --timeout=180s
+          kubectl apply -f "$ISTIO_DIR/samples/addons/prometheus.yaml"
+          kubectl apply -f "$ISTIO_DIR/samples/addons/kiali.yaml"
+          kubectl -n istio-system rollout status deployment/prometheus --timeout=180s
+          kubectl -n istio-system rollout status deployment/kiali --timeout=240s
+          echo "- Istio: \`$(basename "$ISTIO_DIR")\` (perfil minimal + Kiali)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Cargar alertas y dashboards versionados en el cluster
         run: |
           # Las alertas salen del MISMO archivo que usa Docker Compose (una sola fuente)
@@ -665,8 +698,12 @@ jobs:
         run: |
           INICIO=$(date +%s)
           kubectl create namespace pedidos360 --dry-run=client -o yaml | kubectl apply -f -
+          # EFT: Istio inyecta su sidecar en todos los pods que se creen en este namespace
+          kubectl label namespace pedidos360 istio-injection=enabled --overwrite
           kubectl -n pedidos360 create secret generic db-credentials \
             --from-literal=username=pedidos --from-literal=password="$(openssl rand -hex 12)"
+          # Reglas de la malla: mTLS obligatorio hacia la BD, balanceo, reintentos y timeouts
+          kubectl apply -f k8s/istio/
           kubectl apply -f k8s/postgres.yaml -f k8s/backend.yaml -f k8s/frontend.yaml
           kubectl apply -f k8s/monitoring/servicemonitor.yaml
           kubectl -n pedidos360 rollout status statefulset/db --timeout=180s
@@ -738,12 +775,63 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verificar la malla Istio (sidecars, trafico con mTLS y Kiali)
+        run: |
+          ISTIOCTL="$ISTIO_DIR/bin/istioctl"
+          # 1. Cada pod de la app tiene su proxy de Istio
+          for APP in backend frontend db; do
+            CONT=$(kubectl -n pedidos360 get pods -l app=$APP -o jsonpath='{.items[0].spec.initContainers[*].name} {.items[0].spec.containers[*].name}')
+            echo "$APP: $CONT"
+            echo "$CONT" | grep -q istio-proxy
+          done
+          # 2. La configuracion de la malla no tiene errores
+          "$ISTIOCTL" analyze -n pedidos360
+
+          # 3. Trafico DENTRO de la malla: un pod con sidecar llama al backend
+          kubectl -n pedidos360 run trafico-malla --image=curlimages/curl:8.13.0 --restart=Never --command -- \
+            sh -c 'for i in $(seq 1 40); do curl -s -o /dev/null -w "%{http_code} " http://backend/info; done; echo'
+          kubectl -n pedidos360 wait --for=jsonpath='{.status.phase}'=Succeeded pod/trafico-malla --timeout=180s
+          kubectl -n pedidos360 logs trafico-malla -c trafico-malla
+
+          # 4. Istio registro ese trafico, y viajo cifrado con mTLS
+          kubectl -n istio-system port-forward svc/prometheus 19190:9090 &
+          kubectl -n istio-system port-forward svc/kiali 20001:20001 &
+          sleep 8
+          valor() {
+            curl -fsS --get http://localhost:19190/api/v1/query --data-urlencode "query=$1" \
+              | jq -r '.data.result[0].value[1] // "0"' | cut -d. -f1
+          }
+          for i in $(seq 1 24); do
+            TOTAL=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination"})')
+            [ "$TOTAL" -gt 0 ] && break
+            sleep 5
+          done
+          MTLS=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination",connection_security_policy="mutual_tls"})')
+          echo "Peticiones al backend vistas por Istio: $TOTAL (con mTLS: $MTLS)"
+          test "$TOTAL" -gt 0
+          test "$MTLS" -gt 0
+
+          # 5. Kiali (grafo de servicios de la malla) responde
+          KIALI=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:20001/kiali/)
+          echo "Kiali: HTTP $KIALI"; test "$KIALI" = "200"
+
+          {
+            echo "### Malla de servicios Istio"
+            echo "- Sidecar inyectado en backend, frontend y base de datos"
+            echo "- \`istioctl analyze\`: sin errores"
+            echo "- Peticiones al backend registradas por Istio: **$TOTAL**, cifradas con mTLS: **$MTLS**"
+            echo "- Base de datos: solo acepta mTLS (PeerAuthentication STRICT)"
+            echo "- Kiali disponible (grafo de servicios)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Guardar logs de los pods (evidencia de logging)
         if: always()
         run: |
           mkdir -p logs-k8s
           for d in backend frontend; do kubectl -n pedidos360 logs deployment/$d --all-containers --tail=500 > logs-k8s/$d.log 2>&1 || true; done
           kubectl -n pedidos360 logs statefulset/db --tail=200 > logs-k8s/db.log 2>&1 || true
+          # Access log de Istio: cada peticion que paso por el proxy del backend
+          kubectl -n pedidos360 logs deployment/backend -c istio-proxy --tail=300 > logs-k8s/istio-backend.log 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > logs-k8s/eventos.txt 2>&1 || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -760,13 +848,67 @@ jobs:
           kubectl -n pedidos360 describe pods | tail -80
           kubectl -n pedidos360 logs deployment/backend --tail=80 || true
           kubectl -n monitoring get pods || true
+          kubectl -n istio-system get pods || true
+          kubectl -n pedidos360 describe pods | tail -80 || true
+
+  # ── 8. EFT: publicacion en Docker Hub. Solo si TODAS las puertas pasaron ──
+  # (pruebas, Sonar, secretos, cumplimiento, Trivy y Kubernetes). Nunca desde un PR.
+  publicar-dockerhub:
+    name: Publicar imagenes en Docker Hub
+    runs-on: ubuntu-latest
+    needs: [build-image, scan-image, k8s-kind]
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+    env:
+      BACKEND_IMAGE: ${{ needs.build-image.outputs.image }}
+      FRONTEND_IMAGE: ${{ needs.build-image.outputs.frontend }}
+    steps:
+      - name: Verificar que existe el token de Docker Hub
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Falta el secret DOCKERHUB_TOKEN (gh secret set DOCKERHUB_TOKEN)"; exit 1; }
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: imagen-docker
+
+      - name: Cargar imagenes ya probadas y escaneadas
+        run: gunzip -c imagen.tar.gz | docker load
+
+      - name: Login en Docker Hub (token guardado como secret)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ env.DOCKERHUB_USUARIO }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publicar en Docker Hub (tag SHA, rama y latest en main)
+        run: |
+          RAMA=$(echo "$GITHUB_REF_NAME" | tr '/' '-')
+          {
+            echo "### Imagenes publicadas en Docker Hub"
+            echo "| Imagen | Tags |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for ORIGEN in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            NOMBRE=$(basename "${ORIGEN%:*}")
+            DESTINO="docker.io/${DOCKERHUB_USUARIO}/${NOMBRE}"
+            TAGS="${GITHUB_SHA} ${RAMA}"
+            [ "$GITHUB_REF_NAME" = "main" ] && TAGS="$TAGS latest"
+            for T in $TAGS; do
+              docker tag "$ORIGEN" "$DESTINO:$T"
+              docker push "$DESTINO:$T"
+            done
+            echo "| [${DOCKERHUB_USUARIO}/${NOMBRE}](https://hub.docker.com/r/${DOCKERHUB_USUARIO}/${NOMBRE}/tags) | \`${TAGS// /\`, \`}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
 
   # ── 9. Metricas del pipeline (EP3 - IE3): se ejecuta SIEMPRE, tambien si algo fallo ──
   metricas-ci:
     name: Metricas del pipeline (dashboard CI/CD)
     runs-on: ubuntu-latest
     if: always()
-    needs: [test, sonar, secretos, auditoria, build-image, scan-image, validar-k8s, k8s-kind, deploy-staging]
+    needs: [test, sonar, secretos, auditoria, build-image, scan-image, validar-k8s, k8s-kind, deploy-staging, publicar-dockerhub]
     permissions:
       contents: read
     steps:
@@ -791,15 +933,17 @@ jobs:
           R_K8S_VALID: ${{ needs.validar-k8s.result }}
           R_K8S: ${{ needs.k8s-kind.result }}
           R_DEPLOY: ${{ needs.deploy-staging.result }}
+          R_DOCKERHUB: ${{ needs.publicar-dockerhub.result }}
         run: |
           # El pipeline esta aprobado si ninguna etapa fallo (skipped en PR es normal para deploy)
           SUCCESS=1
-          for R in "$R_TEST" "$R_SONAR" "$R_SECRETOS" "$R_AUDITORIA" "$R_BUILD" "$R_TRIVY" "$R_K8S_VALID" "$R_K8S" "$R_DEPLOY"; do
+          for R in "$R_TEST" "$R_SONAR" "$R_SECRETOS" "$R_AUDITORIA" "$R_BUILD" "$R_TRIVY" "$R_K8S_VALID" "$R_K8S" "$R_DEPLOY" "$R_DOCKERHUB"; do
             [ "$R" = "failure" ] || [ "$R" = "cancelled" ] && SUCCESS=0
           done
           # Si una puerta fallo, las siguientes quedan "skipped": tambien es un pipeline detenido
           [ "$R_BUILD" = "skipped" ] && SUCCESS=0
           export SUCCESS
+          echo "SUCCESS=$SUCCESS" >> "$GITHUB_ENV"
           bash scripts/metricas_ci.sh ci-metrics.prom
 
           icono() { case "$1" in success) echo "✅";; failure) echo "❌";; skipped) echo "⏭️ detenido/omitido";; *) echo "⚠️ $1";; esac; }
@@ -829,10 +973,59 @@ jobs:
             echo "| Trivy | $(icono "$R_TRIVY") |"
             echo "| Validacion manifiestos K8s | $(icono "$R_K8S_VALID") |"
             echo "| Kubernetes (kind) + monitoreo | $(icono "$R_K8S") |"
-            echo "| Staging (Compose) + monitoreo | $(icono "$R_DEPLOY") |"
+            echo "| Staging (Compose) + monitoreo + aceptacion | $(icono "$R_DEPLOY") |"
+            echo "| Docker Hub | $(icono "$R_DOCKERHUB") |"
             echo ""
             echo "Para verlo en Grafana: descargar el artefacto **metricas-ci** (ver \`monitoring/ci-metrics/README.md\`)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # EFT: las mismas metricas se envian a AWS CloudWatch (dashboard "pedidos360-devops",
+      # terraform/cloudwatch.tf). Usa las credenciales de AWS Academy guardadas como secrets;
+      # si no estan o vencieron, avisa pero no detiene el pipeline.
+      - name: Publicar metricas en AWS CloudWatch
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_DEFAULT_REGION: us-east-1
+          COVERAGE: ${{ needs.test.outputs.cobertura }}
+          TESTS_FAILED: ${{ needs.test.outputs.fallidas }}
+          VIOLACIONES: ${{ needs.auditoria.outputs.violaciones }}
+          DEPLOY_COMPOSE_SECONDS: ${{ needs.deploy-staging.outputs.duracion }}
+          DEPLOY_K8S_SECONDS: ${{ needs.k8s-kind.outputs.duracion }}
+          LEAD_TIME_SECONDS: ${{ needs.deploy-staging.outputs.lead_time }}
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+            echo "::notice::Sin credenciales de AWS (secrets AWS_*): no se publican metricas en CloudWatch"
+            exit 0
+          fi
+          python3 - > cw.json <<'PY'
+          import json, os
+          rama = os.environ["GITHUB_REF_NAME"]
+          def m(nombre, var, unidad, factor=1):
+              v = os.environ.get(var, "")
+              if v == "":
+                  return None
+              return {"MetricName": nombre, "Value": float(v) * factor, "Unit": unidad,
+                      "Dimensions": [{"Name": "Rama", "Value": rama}]}
+          datos = [m("Cobertura", "COVERAGE", "Percent", 100),
+                   m("PruebasFallidas", "TESTS_FAILED", "Count"),
+                   m("ViolacionesCumplimiento", "VIOLACIONES", "Count"),
+                   m("DuracionDespliegueCompose", "DEPLOY_COMPOSE_SECONDS", "Seconds"),
+                   m("DuracionDespliegueKubernetes", "DEPLOY_K8S_SECONDS", "Seconds"),
+                   m("LeadTime", "LEAD_TIME_SECONDS", "Seconds"),
+                   m("PipelineExitoso", "SUCCESS", "Count")]
+          print(json.dumps([d for d in datos if d]))
+          PY
+          cat cw.json
+          if aws cloudwatch put-metric-data --namespace "Pedidos360/CICD" --metric-data file://cw.json; then
+            echo "- Metricas publicadas en AWS CloudWatch (namespace \`Pedidos360/CICD\`, rama \`$GITHUB_REF_NAME\`)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No se pudo publicar en CloudWatch: probablemente vencieron las credenciales de AWS Academy (duran ~4 h)"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

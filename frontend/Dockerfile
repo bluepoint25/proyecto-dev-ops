@@ -13,11 +13,14 @@ RUN npm run build
 
 # ─── Etapa 2: nginx sin privilegios sirviendo los estaticos ───────────────────
 FROM nginxinc/nginx-unprivileged:stable-alpine
-# Parchea los paquetes del sistema base (Trivy bloquea vulnerabilidades HIGH/CRITICAL corregibles)
-USER root
-RUN apk upgrade --no-cache
-USER 101
+# Parchea los paquetes del sistema base (Trivy bloquea vulnerabilidades HIGH/CRITICAL corregibles).
+# GIT_SHA se usa en el RUN a proposito: cambia en cada commit, asi la cache de Docker
+# del pipeline NO reutiliza una capa vieja con paquetes desactualizados y apk upgrade
+# vuelve a descargar los parches publicados desde el ultimo build.
 ARG GIT_SHA=local
+USER root
+RUN echo "Parches del sistema para el commit ${GIT_SHA}" && apk upgrade --no-cache
+USER 101
 LABEL org.opencontainers.image.title="pedidos360-frontend" \
       org.opencontainers.image.source="https://github.com/bluepoint25/proyecto-dev-ops" \
       org.opencontainers.image.revision="${GIT_SHA}"

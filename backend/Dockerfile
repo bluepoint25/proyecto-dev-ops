@@ -8,6 +8,15 @@ RUN mvn dependency:go-offline -B
 COPY src ./src
 RUN mvn clean package -DskipTests -B
 
+# ─── Etapa "test": pruebas unitarias DENTRO del contenedor (EFT) ─────────────
+# No forma parte de la imagen final. El pipeline la ejecuta con
+#   docker build --target test ./backend
+# para comprobar que las pruebas pasan en el mismo entorno (JDK 21 + Maven) que
+# construye la imagen. La prueba de integracion con PostgreSQL (Testcontainers)
+# se omite aqui porque necesita Docker; corre en el job "test" del pipeline.
+FROM build AS test
+RUN mvn test -B
+
 # ─── Etapa 2: imagen final ligera ─────────────────────────────────────────────
 FROM eclipse-temurin:21-jre
 WORKDIR /app

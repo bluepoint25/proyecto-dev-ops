@@ -1,0 +1,75 @@
+# EFT - Istio: reglas de red de la malla de servicios para Pedidos360.
+# Requiere Istio instalado (ver istio/istio-config.yaml y docs/DESPLIEGUE.md).
+# El pipeline las aplica en el job "Probar en Kubernetes (kind)".
+
+# 1. Seguridad: la base de datos SOLO acepta conexiones cifradas y autenticadas
+#    con mTLS (TLS mutuo) desde pods de la malla. Un pod sin sidecar no puede conectarse.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: db-solo-mtls
+  namespace: pedidos360
+spec:
+  selector:
+    matchLabels:
+      app: db
+  mtls:
+    mode: STRICT
+---
+# 2. Resto del namespace: mTLS automatico entre sidecars, pero acepta texto plano
+#    para que Prometheus (fuera de la malla) pueda leer /actuator/prometheus.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: por-defecto
+  namespace: pedidos360
+spec:
+  mtls:
+    mode: PERMISSIVE
+---
+# 3. Balanceo de carga y resiliencia hacia el backend:
+#    - reparte las peticiones entre las replicas (LEAST_REQUEST: a la menos ocupada)
+#    - limita conexiones para no saturar el servicio
+#    - "outlier detection": saca de rotacion 30 s a una replica que devuelve 5xx seguidos
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: backend
+  namespace: pedidos360
+spec:
+  host: backend.pedidos360.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      simple: LEAST_REQUEST
+    connectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        http1MaxPendingRequests: 50
+        maxRequestsPerConnection: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+---
+# 4. Tiempo maximo y reintentos para las llamadas al backend dentro de la malla
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: backend
+  namespace: pedidos360
+spec:
+  hosts:
+    - backend.pedidos360.svc.cluster.local
+  http:
+    - timeout: 5s
+      retries:
+        attempts: 3
+        perTryTimeout: 2s
+        retryOn: 5xx,connect-failure,reset
+      route:
+        - destination:
+            host: backend.pedidos360.svc.cluster.local
+            port:
+              number: 80

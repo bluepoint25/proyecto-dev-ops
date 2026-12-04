@@ -208,6 +208,25 @@ Los pipelines de despliegue requieren los secrets `AWS_ACCESS_KEY_ID`,
 
 ---
 
+## Evaluación Final Transversal: despliegue seguro y continuo
+
+| Requisito de la EFT | Implementación | Documentación |
+|---------------------|----------------|---------------|
+| Ramas `main`, `develop`, `feature/*`, `hotfix/*` con PR | GitFlow + protección de `main` | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Dockerfile y construcción de imágenes | Multi-stage, no root, healthcheck | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §2 |
+| Pruebas unitarias dentro del contenedor | Etapa `test` del Dockerfile en el pipeline | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §2 |
+| Publicación en Docker Hub si las pruebas pasan | Job *Publicar imágenes en Docker Hub* | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §2 |
+| Disparo en cada push a `develop` y PR a `main` | `on: push` / `pull_request` sin filtros | [`docs/PIPELINE.md`](docs/PIPELINE.md) |
+| SonarQube, dependencias y secretos | Sonar, Dependabot, dependency-review, gitleaks, Trivy | [`docs/CUMPLIMIENTO.md`](docs/CUMPLIMIENTO.md) |
+| El pipeline se interrumpe ante problemas críticos | Todas las puertas bloquean (`needs`) | [`docs/CUMPLIMIENTO.md`](docs/CUMPLIMIENTO.md) §4 |
+| Despliegue continuo en Kubernetes | kind en el pipeline, HPA, PDB, rolling update | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §3 |
+| Istio para redes y métricas | mTLS, balanceo, reintentos, Kiali | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §3 |
+| AWS CloudWatch | Métricas del pipeline, ECS y logs + dashboard y alarmas | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §6 |
+| Pruebas de aceptación antes de producción | `scripts/pruebas_aceptacion.sh` (11 criterios) | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §4 |
+| Aprobaciones para desplegar | Entorno `production` con revisor requerido | [`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md) §5 |
+
+---
+
 ## Observabilidad y cumplimiento (Evaluación Parcial 3)
 
 | Indicador | Qué se implementó | Documentación |

@@ -86,7 +86,10 @@ class Auditoria:
                            "Sin credenciales escritas en ENV/ARG", rel, not secretos,
                            "; ".join(secretos))
             bases = [l.split()[1] for l in lineas if l.upper().startswith("FROM ")]
-            sin_tag = [b for b in bases if ":" not in b or b.endswith(":latest")]
+            # "FROM build AS test" reutiliza una etapa anterior: no es una imagen externa
+            etapas = {l.split()[3].lower() for l in lineas
+                      if l.upper().startswith("FROM ") and len(l.split()) >= 4 and l.split()[2].upper() == "AS"}
+            sin_tag = [b for b in bases if b.lower() not in etapas and (":" not in b or b.endswith(":latest"))]
             self.registrar("DOCK-04", ADVERTENCIA, "CIS Docker Benchmark 4.x (imagenes confiables)",
                            "Imagenes base con version fija (sin :latest)", rel, not sin_tag,
                            ", ".join(sin_tag))
