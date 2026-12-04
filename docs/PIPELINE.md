@@ -124,6 +124,20 @@ con plugins de revisión (Octopus).
 **Lo que NO se hizo con IA:**
 - Las decisiones de arquitectura del microservicio original (EP1) son propias del equipo.
 
+### Evaluación Final Transversal
+
+**Herramienta utilizada:** Claude (Anthropic, modelo Claude Opus 5.5), asistente con acceso a la carpeta del proyecto.
+
+**Para qué se usó:**
+- Generar el borrador de la etapa `test` del Dockerfile, el job de publicación en Docker Hub,
+  la instalación y verificación de Istio y Kiali, las reglas de la malla (`k8s/istio/`), las pruebas de
+  aceptación (`scripts/pruebas_aceptacion.sh`), la configuración del entorno `production`
+  (`scripts/configurar-entorno-produccion.sh`), la publicación de métricas en CloudWatch y
+  `terraform/cloudwatch.tf`.
+- Redactar el borrador técnico de `docs/DESPLIEGUE.md`.
+
+**Referencia:** Anthropic. (2026). *Claude* [Modelo de lenguaje]. https://claude.ai
+
 ### Evaluación Parcial 3
 
 **Herramienta utilizada:** Claude (Anthropic, modelo Claude Opus 5.5), asistente con acceso a la carpeta del proyecto.
