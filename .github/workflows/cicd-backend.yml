@@ -801,12 +801,15 @@ jobs:
             curl -fsS --get http://localhost:19190/api/v1/query --data-urlencode "query=$1" \
               | jq -r '.data.result[0].value[1] // "0"' | cut -d. -f1
           }
-          for i in $(seq 1 24); do
-            TOTAL=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination"})')
-            [ "$TOTAL" -gt 0 ] && break
+          # Se espera especificamente el trafico CON mTLS. Las primeras series que aparecen
+          # pueden ser solo los scrapes del Prometheus de monitoreo (fuera de la malla, texto
+          # plano); el trafico de "trafico-malla" llega en el siguiente scrape (cada 15 s).
+          for i in $(seq 1 36); do
+            MTLS=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination",connection_security_policy="mutual_tls"})')
+            [ "$MTLS" -gt 0 ] && break
             sleep 5
           done
-          MTLS=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination",connection_security_policy="mutual_tls"})')
+          TOTAL=$(valor 'sum(istio_requests_total{destination_workload="backend",reporter="destination"})')
           echo "Peticiones al backend vistas por Istio: $TOTAL (con mTLS: $MTLS)"
           test "$TOTAL" -gt 0
           test "$MTLS" -gt 0
