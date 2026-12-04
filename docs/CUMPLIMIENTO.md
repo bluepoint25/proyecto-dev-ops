@@ -121,6 +121,19 @@ O a mano en *Settings → Branches → Add rule* para `main`:
 
 ---
 
+## 3b. Aprobación obligatoria para producción (EFT)
+
+Además de la protección de `main`, el entorno `production` exige **aprobación humana** antes de
+publicar una release (`scripts/configurar-entorno-produccion.sh`): el job *Publicar release
+(producción)* queda en pausa hasta que el revisor aprueba, y solo puede ejecutarse desde `main`.
+Las imágenes llegan a producción solo si además pasaron las **pruebas de aceptación** en staging
+(ver `docs/DESPLIEGUE.md`).
+
+En la red, **Istio** agrega una capa de seguridad: la base de datos solo acepta conexiones
+**mTLS** de pods de la malla (`PeerAuthentication` en modo `STRICT`).
+
+---
+
 ## 4. Demostración: el pipeline se detiene (IE6)
 
 El workflow tiene una entrada manual `simular_falla` que **inyecta la falla solo dentro del runner**

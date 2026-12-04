@@ -183,6 +183,15 @@ kubectl apply -f k8s/monitoring/servicemonitor.yaml
 kubectl -n monitoring port-forward svc/grafana 3000:80
 ```
 
+## 9b. Métricas de red con Istio y métricas en AWS CloudWatch (EFT)
+
+- **Istio** agrega métricas de red de cada servicio (`istio_requests_total`: peticiones, códigos,
+  latencia y si viajaron cifradas con mTLS) y un **access log** por petición en cada sidecar.
+  **Kiali** las muestra como un grafo de servicios. Ver `docs/DESPLIEGUE.md` §3.
+- **AWS CloudWatch** recibe las métricas del pipeline en cada push y las combina con la CPU y memoria
+  del servicio ECS y con los errores contados en sus logs, en el dashboard `pedidos360-devops`
+  con 4 alarmas. Ver `docs/DESPLIEGUE.md` §6.
+
 ## 10. Limitaciones conocidas
 
 - El cluster del pipeline (**kind**) es efímero: vive solo durante el run. AWS Academy no

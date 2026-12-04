@@ -1,0 +1,26 @@
+# EFT - Configuracion de instalacion de Istio (istioctl install -f istio/istio-config.yaml).
+# Perfil "minimal": solo el plano de control (istiod), sin gateways, para que
+# quepa en el cluster efimero del pipeline.
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+spec:
+  profile: minimal
+  meshConfig:
+    # Logging: cada peticion que pasa por un sidecar queda registrada en su log
+    accessLogFile: /dev/stdout
+    # Une las metricas de la app con las de Istio en un solo endpoint (puerto 15020)
+    enablePrometheusMerge: true
+  values:
+    pilot:
+      env:
+        # Sidecars "nativos" de Kubernetes: el proxy arranca ANTES que los
+        # initContainers de la app (el backend espera a la BD a traves de la malla)
+        ENABLE_NATIVE_SIDECARS: "true"
+      resources:
+        requests: { cpu: 100m, memory: 256Mi }
+    global:
+      proxy:
+        # Recursos pequenos por sidecar: el cluster del pipeline tiene 4 CPU
+        resources:
+          requests: { cpu: 20m, memory: 64Mi }
+          limits: { cpu: 500m, memory: 256Mi }

@@ -2,6 +2,10 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: pedidos360
+  labels:
+    # EFT: Istio inyecta automaticamente su proxy (sidecar) en cada pod del namespace.
+    # Sin Istio instalado, la etiqueta no tiene efecto.
+    istio-injection: enabled
 ---
 # El Secret db-credentials NO se versiona: se crea fuera del repositorio con
 #   kubectl -n pedidos360 create secret generic db-credentials \
