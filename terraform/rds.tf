@@ -53,7 +53,7 @@ resource "aws_db_subnet_group" "rds" {
 resource "aws_db_instance" "postgres" {
   identifier             = "${var.grupo}-db"
   engine                 = "postgres"
-  engine_version         = "16.9"
+  engine_version         = "16"   # AWS elige la ultima 16.x disponible (16.9 ya no se ofrece)
   instance_class         = "db.t3.micro"
   allocated_storage      = 20
   db_name                = "pedidos360"

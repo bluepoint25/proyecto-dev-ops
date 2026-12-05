@@ -10,6 +10,10 @@ locals {
   cw_ns_logs = "Pedidos360/Logs"
   cw_region  = "us-east-1"
   cw_rama    = "main"
+  # Nombres por convencion (no referencias): asi el dashboard y las alarmas se pueden
+  # crear solos con -target, aunque el servicio ECS no este desplegado en ese momento.
+  ecs_cluster  = "${var.grupo}-cluster"
+  ecs_servicio = "${var.grupo}-backend"
 }
 
 # Convierte cada linea de log con "ERROR" del backend (ECS) en una metrica
@@ -32,7 +36,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_backend" {
   alarm_description   = "CPU del servicio ECS sobre 80 % durante 10 minutos"
   namespace           = "AWS/ECS"
   metric_name         = "CPUUtilization"
-  dimensions          = { ClusterName = aws_ecs_cluster.backend.name, ServiceName = aws_ecs_service.backend.name }
+  dimensions          = { ClusterName = local.ecs_cluster, ServiceName = local.ecs_servicio }
   statistic           = "Average"
   period              = 300
   evaluation_periods  = 2
@@ -145,8 +149,8 @@ resource "aws_cloudwatch_dashboard" "pedidos360" {
           period = 300
           view   = "timeSeries"
           metrics = [
-            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.backend.name, "ServiceName", aws_ecs_service.backend.name],
-            ["AWS/ECS", "MemoryUtilization", "ClusterName", aws_ecs_cluster.backend.name, "ServiceName", aws_ecs_service.backend.name]
+            ["AWS/ECS", "CPUUtilization", "ClusterName", local.ecs_cluster, "ServiceName", local.ecs_servicio],
+            ["AWS/ECS", "MemoryUtilization", "ClusterName", local.ecs_cluster, "ServiceName", local.ecs_servicio]
           ]
         }
       },
