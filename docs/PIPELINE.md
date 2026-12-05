@@ -136,6 +136,24 @@ con plugins de revisión (Octopus).
   `terraform/cloudwatch.tf`.
 - Redactar el borrador técnico de `docs/DESPLIEGUE.md`.
 
+**Cómo se validó:**
+- Todo se integró con el flujo GitFlow mediante Pull Requests y se ejecutó en el pipeline real de GitHub Actions:
+  `feature/eft-despliegue-seguro` (#1) y `fix/pruebas-aceptacion-sigpipe` (#2) hacia `develop`, release
+  `develop` → `main` (#3), `hotfix/verificacion-mtls-istio` (#4) hacia `main` y back-merge `main` → `develop` (#5).
+- Se corrigieron los problemas que aparecieron al ejecutarlo:
+  - Trivy bloqueó la imagen del frontend por paquetes de Alpine sin parchar: la caché de Docker del pipeline
+    reutilizaba una capa antigua de `apk upgrade`; se hizo que esa capa dependa del commit.
+  - La prueba de aceptación PA-07 daba un falso negativo por SIGPIPE (`curl | grep -q` con `pipefail`).
+  - En `main`, la verificación de Istio leía las métricas antes de que llegara el tráfico cifrado (condición de
+    carrera); se corrigió con un hotfix.
+  - La publicación en GHCR fue rechazada porque los paquetes pertenecían al repositorio anterior; se dio acceso
+    de escritura al repositorio actual.
+  - Terraform falló al crear RDS porque AWS ya no ofrece PostgreSQL 16.9; se dejó la versión mayor `16`.
+- Se comprobó el flujo completo en `main`: pruebas, SonarQube, gitleaks, auditoría, pruebas dentro del contenedor,
+  Trivy, Kubernetes con Istio (mTLS verificado) y Kiali, staging con 11 pruebas de aceptación, publicación en
+  Docker Hub, aprobación manual del entorno `production` y creación del release.
+- Se creó en AWS el dashboard `pedidos360-devops` de CloudWatch con sus alarmas mediante Terraform.
+
 **Referencia:** Anthropic. (2026). *Claude* [Modelo de lenguaje]. https://claude.ai
 
 ### Evaluación Parcial 3
